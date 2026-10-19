@@ -42,7 +42,7 @@ if `STATUS_MANAGER_UNSET` || `STATUS_MANAGER_NO_WHITELIST`, then call `whitelist
 
 if `STATUS_MANAGER_NOT_AUTH`, then reload the topology then call `allowCaller`
     ## Todo: if service and context mismatch then set the error to the STATUS_MANAGER_ERR.
-# todo: if `STATUS_MANAGER_ERR`, then it skips the message by simply ticking it.
+> todo: if `STATUS_MANAGER_ERR`, then it skips the message by simply ticking it.
 in any other cases we probe a request to see is remote service is running and accessible or not.
     if yes, we set it as connected.
     otherwise, we see why its not available, and set the status. And simply return.
