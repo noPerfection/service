@@ -423,7 +423,6 @@ func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.
 	if err != nil {
 		return req.Fail(fmt.Sprintf("getServiceUrls: %v", err))
 	}
-	fmt.Printf("whitelist-caller recv %s <- %s command=%s\n", m.serviceURL.String(), callerURL.String(), WhitelistCaller)
 
 	signature, err := req.RouteParameters().StringValue("signature")
 	if err != nil {
@@ -475,24 +474,27 @@ func (m *NodeHandshake) onEvaluateStatus(req message.RequestInterface) message.R
 	if err := statusKV.Interface(&status); err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('dep-status').Interface(&status): %v", err))
 	}
-	fmt.Printf("onEvaluateStatus. Context=%s, CallerURL=%s, status=%v\n", contextURL.String(), callerURL.String(), statusKV)
 
 	if len(status.Outbounds) > 0 {
+		depStatus, ok := m.topologyContexts[contextURL.String()][callerURL.As(mushroom.HANDLER).String()]
 		for routeURL, outbound := range status.Outbounds {
-			depStatus, ok := m.topologyContexts[contextURL.String()][callerURL.As(mushroom.HANDLER).String()]
 			if !ok {
 				outbound.Status = STATUS_ROUTE_NOT_FOUND
 			} else {
-				inboundStatus, inboundOK := depStatus.inbounds[outbound.DepURL]
+				// invert caller's outbound to this dependency's inbound
+				inboundCon, inboundOK := depStatus.inbounds[outbound.DepURL]
 				if !inboundOK {
 					outbound.Status = STATUS_ROUTE_NOT_FOUND
 				} else {
-					if outbound.Status != inboundStatus.status.Get() {
-						outbound.Status = STATUS_ROUTE_MISMATCH
-					} else if outbound.Status == STATUS_ROUTE_SECURED {
-						if outbound.CacheHash != depStatus.inbounds[outbound.DepURL].cacheHash {
+					inboundStatus := inboundCon.status.Get()
+					if inboundStatus == STATUS_ROUTE_SECURED {
+						if outbound.CacheHash != inboundCon.cacheHash {
 							outbound.Status = STATUS_ROUTE_MISMATCH
+						} else {
+							outbound.Status = STATUS_ROUTE_SECURED
 						}
+					} else if outbound.Status != inboundStatus {
+						outbound.Status = inboundStatus
 					}
 				}
 			}
@@ -931,17 +933,13 @@ func (m *NodeHandshake) whitelistCaller(contextURL string, depStatus *ServiceSta
 
 	depStatus.managerCon.client.Timeout(probeTimeout(depStatus.protocol))
 
-	fmt.Printf("whitelist-caller send %s -> %s command=%s\n", m.serviceURL.String(), depStatus.serviceURL.String(), WhitelistCaller)
 	reply, err := depStatus.managerCon.client.Request(&msg)
 	if err != nil {
-		fmt.Printf("whitelist-caller reply %s <- %s command=%s err=%v\n", m.serviceURL.String(), depStatus.serviceURL.String(), WhitelistCaller, err)
 		return fmt.Errorf("socket.Request(%q): %w", WhitelistCaller, err)
 	}
 	if !reply.IsOK() {
-		fmt.Printf("whitelist-caller reply %s <- %s command=%s err=%s\n", m.serviceURL.String(), depStatus.serviceURL.String(), WhitelistCaller, reply.ErrorMessage())
 		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
 	}
-	fmt.Printf("whitelist-caller reply %s <- %s command=%s ok\n", m.serviceURL.String(), depStatus.serviceURL.String(), WhitelistCaller)
 
 	return nil
 }
@@ -1368,7 +1366,6 @@ func (m *NodeHandshake) requestSecureOutbounds(contextURL string, con *ManagerCo
 func (m *NodeHandshake) evaluateStatus(node *topology.Client, contextURL string, depStatus *ServiceStatus) (ServiceStatusMsg, error) {
 	node.Attempt(1)
 	node.Timeout(handshakeRequestTimeoutByProtocol(depStatus.protocol))
-	fmt.Printf("Evaluate status. Context=%s, DepURL=%s, status=%v\n", contextURL, depStatus.serviceURL.String(), depStatus.toMsg())
 	rep, err := node.Request(&message.Request{
 		Command: EvaluateStatus,
 		Parameters: datatype.New().
@@ -1750,6 +1747,7 @@ func (m *NodeHandshake) onSecureInboundCon(req message.RequestInterface) message
 
 func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus) {
 	preStatus := depStatus.managerCon.status.Get()
+	fmt.Printf("handshakeDep %s, status=%s, connect to manager >\n", depStatus.serviceURL.String(), preStatus)
 	// first we ensure the manager is connected
 	if err := m.connectManager(contextURL, depStatus); err != nil {
 		if m.logger != nil {
@@ -1757,6 +1755,7 @@ func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus
 		}
 	}
 	afterStatus := depStatus.managerCon.status.Get()
+	fmt.Printf("handshakeDep %s, status=%s, connect to manager, halt? %v <\n", depStatus.serviceURL.String(), afterStatus, depStatus.managerCon.halt)
 	if preStatus != afterStatus {
 		fmt.Printf("Dependency status changed. StatusChange(%s -> %s), URL=%s\n", preStatus, afterStatus, depStatus.serviceURL.String())
 	}
@@ -1870,7 +1869,7 @@ func (m *NodeHandshake) Handshake() error {
 	for contextURL, deps := range m.topologyContexts {
 		for _, depStatus := range deps {
 			// if context is dependency, then context setter handshakes with it so skip here.
-			if !depStatus.isHandshakeable(contextURL) {
+			if !depStatus.isHandshakeable(contextURL, m.serviceURL.String()) {
 				continue
 			}
 

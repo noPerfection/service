@@ -140,18 +140,20 @@ type Context map[string]map[string]*ServiceStatus
 // the other manager, and only that context may call them. A managerCon recorded
 // because another dependency was allowed to call this manager is also skipped:
 // it has no inbounds, cons, or edges, so this manager must not handshake it.
-func (s *ServiceStatus) isHandshakeable(contextURL string) bool {
+func (s *ServiceStatus) isHandshakeable(contextURL string, callerURL string) bool {
 	// handshaking back to the dependency that also acts as the context is skipped. Context will handhshake instead.
 	if contextURL == s.serviceURL.String() {
 		return false
 	}
-	// manager connection if not established, then this dependency
-	// is strictly for information gathering from other services.
-	if s.managerCon.client == nil {
+	// in the caller as context, the caller itself will set client automatically using whitelistCaller.
+	// In other cases, client is initiated by the caller request. No client, its not handshakeable then.
+	// For caller equal to context until caller not initiates it, we need to call handshakeDep.
+	// connectManager -> whitelistCaller -. setManagerClient
+	if contextURL != callerURL && s.managerCon.client == nil {
 		return false
 	}
 	return len(s.inbounds) > 0 || len(s.inboundCons) > 0 || len(s.outboundCons) > 0 ||
-		len(s.inboundEdges) > 0 || len(s.outboundEdges) > 0
+		len(s.inboundEdges) > 0 || len(s.outboundEdges) > 0 || len(s.outbounds) > 0
 }
 
 func (s *ServiceStatus) toMsg() *ServiceStatusMsg {
