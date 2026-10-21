@@ -37,7 +37,7 @@ func TestSecureOutboundItemsRoundTrip(t *testing.T) {
 	decoded, _, err := packer.DeserializeRequest(envelope)
 	require.NoError(t, err)
 
-	got, err := getSecureOutboundItems(decoded)
+	got, err := getSecureItems(decoded, "outbounds", true)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	require.Equal(t, outboundSecureItem{
