@@ -27,6 +27,7 @@ const (
 	// their handshaking is going on. If its set, then handshakeDep will skip checking the evaluateStatus until previous secureOutboundConnection
 	// or secureInboundConnection is done.
 	STATUS_MANAGER_WAITING      = "manager-waiting"      // is set by dependency managers for dependency-to-dependency manager connection within root context. Its set in the status evaluation of dependency and indicates it waits for other dependency's handshake.
+	STATUS_MANAGER_MISMATCH     = "manager-mismatch"     // computed hash of hmac and public keys does not match. Set while evaluating outbound or inbound connections.
 	STATUS_MANAGER_BUSY         = "manager-busy"         // is set by secureInboundConnection if root tries to overwrite it. It indicates the dependency is handshaking, and asks to come back.
 	STATUS_MANAGER_ERR          = "manager-err"          // indicates the error not seen within this protocol, blame the implementation or protocol designer.
 	STATUS_MANAGER_NO_WHITELIST = "manager-no-whitelist" // indicates can't connect due to HMAC mismatch or not set at all. Whitelist the caller.
@@ -170,10 +171,14 @@ func (s *ServiceStatus) toMsg() *ServiceStatusMsg {
 	if len(s.outboundCons) > 0 {
 		msg.OutboundCons = make(map[string]EdgeConnectionMsg)
 		for depURL, outboundCon := range s.outboundCons {
-			msg.OutboundCons[depURL] = EdgeConnectionMsg{
+			edge := EdgeConnectionMsg{
 				Status: outboundCon.status.Get(),
 				DepURL: outboundCon.depURL.String(),
 			}
+			if edge.Status == STATUS_MANAGER_SECURED {
+				edge.CacheHash = outboundCon.cacheHash
+			}
+			msg.OutboundCons[depURL] = edge
 		}
 	}
 	if len(s.inboundEdges) > 0 {

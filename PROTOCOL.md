@@ -349,5 +349,24 @@ STATUS_MANAGER_NOT_AUTH is indicating that service denied access at the protocol
 
 10. implement live update of the nested proxies or nested extensions. implement working of the tree within a nested proxy or extension does socket resolution works well.
 
+11. optimize the security using only one command: Secure
+
+Currently if handshake is working, its then does three or more things:
+    a. probe is service running
+    b. evaluate status
+    c. secure outbounds
+    d. secure outbound connections
+    ...
+    for each then it locks and unlocks the client goroutine.
+    but problem is secure outbounds locks, immediately secureoutbound connections locks it too.
+    What we need to do is evaluate is itself a goroutine.
+    then dependending on evaluate status, it gathers the secure outbound, secure outbound connections etc, and collectively
+    sends the SecureEdges as a goroutine.
+
+At the end it will have:
+    a. probe service is running, internally it will lock it.
+    b. evaluate status in goroutine, before goroutine it locks, and after goroutine it unlocks it.
+    c. gather all security stuff, and lock goroutine and unlock after SecureEdge.
+
 ---
 For the first live version of the noPerfection we need to implement the todo 4, 7, 8, 9 and 10.
