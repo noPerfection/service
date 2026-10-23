@@ -39,8 +39,8 @@ const (
 	SecureInboundEdges  = "secure-inbound-edges"
 	// SecureOutboundCon tells a dependency to allow another dependency's manager to call it.
 	SecureOutboundCon = "secure-outbound-con"
-	// SecureInboundEdgeCon tells a dependency to whitelist an inbound edge and track the caller handshake.
-	SecureInboundEdgeCon = "secure-inbound-con"
+	// SecureInboundCon tells a dependency to open a manager connection for an inbound caller.
+	SecureInboundCon = "secure-inbound-con"
 
 	// SecureEdges secures topology edges after WhitelistCaller using the handshake HMAC secret.
 	SecureEdges = "secure-edges"
@@ -196,7 +196,7 @@ func managerWhitelistCommands() []string {
 		SecureOutboundEdges,
 		SecureInboundEdges,
 		SecureOutboundCon,
-		SecureInboundEdgeCon,
+		SecureInboundCon,
 	}
 }
 
@@ -1037,8 +1037,8 @@ func (m *Manager) Start() error {
 	if err := m.Interface.Route(SecureOutboundCon, m.NodeHandshake.onSecureOutboundCon); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, SecureOutboundCon, err)
 	}
-	if err := m.Interface.Route(SecureInboundEdgeCon, m.NodeHandshake.onSecureInboundCon); err != nil {
-		return fmt.Errorf(`handler.Route("%s"): %w`, SecureInboundEdgeCon, err)
+	if err := m.Interface.Route(SecureInboundCon, m.NodeHandshake.onSecureInboundCon); err != nil {
+		return fmt.Errorf(`handler.Route("%s"): %w`, SecureInboundCon, err)
 	}
 	if err := m.Interface.Route(SecureEdges, m.onSecureEdges); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, SecureEdges, err)

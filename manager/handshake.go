@@ -3,6 +3,7 @@ package manager
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -64,14 +65,19 @@ type NodeHandshake struct {
 // outboundSecureItem is one route inside a SecureOutbounds request.
 // The request map is keyed by the dependency route URL, which is also source-url.
 type outboundSecureItem struct {
-	PublicKey string `json:"public-key"`
-	HMAC      string `json:"hmac"`
-	SourceURL string `json:"source-url"`
-	TargetURL string `json:"target-url"`
+	PublicKey    string `json:"public-key"`
+	HMAC         string `json:"hmac"`
+	SourceURL    string `json:"source-url"`
+	TargetURL    string `json:"target-url"`
+	EndpointID   string `json:"endpoint-id,omitempty"`
+	EndpointPort string `json:"endpoint-port,omitempty"`
 }
 
 // errDepManagerNotConnected means the dependency's manager is not connected yet.
 var errDepManagerNotConnected = errors.New("dependency manager is not connected")
+
+// errManagerConnectionBusy means an inbound secure tried to overwrite a manager connection whose client is in use.
+var errManagerConnectionBusy = errors.New("manager connection is busy")
 
 // New creates a manager for an independent service.
 // serviceURL is the mushroomURL used to locate this service in the topology mycelium
@@ -419,7 +425,7 @@ func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.
 	if m.topology == nil {
 		return req.Fail("topology is nil")
 	}
-	_, callerURL, err := getServiceUrls(req)
+	contextURL, callerURL, err := getServiceUrls(req)
 	if err != nil {
 		return req.Fail(fmt.Sprintf("getServiceUrls: %v", err))
 	}
@@ -448,6 +454,38 @@ func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.
 	}
 	if secret == "" {
 		return req.Fail("hmac-secret is required")
+	}
+
+	// If its dependency to dependency in the context of another service, then we need to update status to secured
+	// Caller is not the context. Keepalive only a client-less manager connection for this caller.
+	if !contextURL.Equal(callerURL, mushroom.HANDLER) {
+		fmt.Printf("on whitelist caller: context is not same as caller, so perhaps it updates inbound connection?\n")
+
+		hash, err := req.RouteParameters().StringValue("computed-hash")
+		fmt.Printf("on whitelist caller: computed-hash: %s, err: %v\n", hash, err)
+		if err != nil {
+			return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('computed-hash'): %v", err))
+		}
+		if hash == "" {
+			return req.Fail("computed-hash is required")
+		}
+
+		callerStatus := m.topologyContexts[contextURL.String()][callerURL.As(mushroom.HANDLER).String()]
+		fmt.Printf("on whitelist caller: callerStatus exists: %+v\n", callerStatus != nil)
+		// caller exists as a dep status, but its manager connection has no client? then its outbound connection.
+		if callerStatus != nil && callerStatus.managerCon != nil && callerStatus.managerCon.client == nil {
+			if callerStatus.managerCon.status.Get() == STATUS_MANAGER_SECURED {
+				callerStatus.managerCon.status.Tick()
+				fmt.Printf("on whitelist caller: callerStatus manager connection is secured, so tick\n")
+			} else {
+				callerStatus.managerCon.status.Set(STATUS_MANAGER_SECURED)
+				callerStatus.managerCon.hash = hash
+				fmt.Printf("on whitelist caller: callerStatus manager connection is not secured, so set to secured\n")
+				fmt.Printf("on whitelist caller: secured, and hash set for %s dep, in context of %s\n", callerURL, contextURL)
+			}
+		} else {
+			return req.Fail(fmt.Sprintf("callerStatus does not exist, call the secureOutbound from the context %s", contextURL))
+		}
 	}
 
 	// Give access to the manager that handshaked.
@@ -502,48 +540,63 @@ func (m *NodeHandshake) onEvaluateStatus(req message.RequestInterface) message.R
 		}
 	}
 	if len(status.OutboundCons) > 0 {
-		if contextURL.Equal(callerURL, mushroom.HANDLER) {
-			// Invert the caller's outbound connection into the outbound target's manager connection.
-			// That connection has no client: status, hmac, and computed hash only.
-			for routeURL, outboundCon := range status.OutboundCons {
-				managerCon := m.getManagerCon(contextURL, outboundCon.DepURL)
-				if managerCon == nil {
-					outboundCon.Status = STATUS_MANAGER_NOT_FOUND
-					status.OutboundCons[routeURL] = outboundCon
-					continue
-				}
-				switch managerCon.status.Get() {
-				case STATUS_MANAGER_WAITING:
-					outboundCon.Status = STATUS_MANAGER_WAITING
-				case STATUS_MANAGER_SECURED:
-					if outboundCon.Status == STATUS_MANAGER_SECURED && outboundCon.CacheHash != managerCon.hash {
-						outboundCon.Status = STATUS_MANAGER_MISMATCH
-					} else {
-						// Includes a root that crashed back to unset: return secured and the computed hash.
-						outboundCon.Status = STATUS_MANAGER_SECURED
-						outboundCon.CacheHash = managerCon.hash
-					}
-				default:
-					outboundCon.Status = managerCon.status.Get()
-				}
+		// Invert the caller's outbound connection into the outbound target's manager connection.
+		// That connection has no client: status, hmac, and computed hash only.
+		for routeURL, outboundCon := range status.OutboundCons {
+			managerCon := m.getManagerCon(contextURL.String(), outboundCon.DepURL)
+			fmt.Printf("on evaluate status: managerCon found=%t for %s in outbound dep, context=%s, caller=%s\n", managerCon != nil, outboundCon.DepURL, contextURL, callerURL)
+			if managerCon == nil {
+				outboundCon.Status = STATUS_MANAGER_NOT_FOUND
 				status.OutboundCons[routeURL] = outboundCon
+				continue
 			}
-		} else {
-			// Caller is not the context. Keepalive only a client-less manager connection for this caller.
-			callerStatus := m.topologyContexts[contextURL.String()][callerURL.As(mushroom.HANDLER).String()]
-			if callerStatus != nil && callerStatus.managerCon != nil && callerStatus.managerCon.client == nil {
-				if callerStatus.managerCon.status.Get() == STATUS_MANAGER_SECURED {
-					callerStatus.managerCon.status.Tick()
+			fmt.Printf("on evaluate status: managerCon status=%s, caller's outbound connection status=%s\n", managerCon.status.Get(), outboundCon.Status)
+			switch managerCon.status.Get() {
+			case STATUS_MANAGER_WAITING:
+				outboundCon.Status = STATUS_MANAGER_WAITING
+			case STATUS_MANAGER_SECURED:
+				if outboundCon.Status == STATUS_MANAGER_SECURED && outboundCon.CacheHash != managerCon.hash {
+					outboundCon.Status = STATUS_MANAGER_MISMATCH
 				} else {
-					for routeURL, outboundCon := range status.OutboundCons {
-						if outboundCon.Status == STATUS_MANAGER_CHECKING {
-							continue
-						}
-						outboundCon.Status = STATUS_MANAGER_NOT_FOUND
-						status.OutboundCons[routeURL] = outboundCon
+					// Includes a root that crashed back to unset: return secured and the computed hash.
+					outboundCon.Status = STATUS_MANAGER_SECURED
+					outboundCon.CacheHash = managerCon.hash
+				}
+			default:
+				outboundCon.Status = managerCon.status.Get()
+			}
+			fmt.Printf("on evaluate status: outboundCon status=%s\n", outboundCon.Status)
+			status.OutboundCons[routeURL] = outboundCon
+		}
+	}
+
+	if len(status.InboundCons) > 0 {
+		// Invert each inbound connection into the target manager connection.
+		// No client yet means the dependency has not been told about this caller.
+		for routeURL, inboundCon := range status.InboundCons {
+			managerCon := m.getManagerCon(contextURL.String(), inboundCon.DepURL)
+			if managerCon == nil || managerCon.client == nil {
+				inboundCon.Status = STATUS_MANAGER_NOT_FOUND
+			} else if managerCon.status.Get() != STATUS_MANAGER_SECURED {
+				inboundCon.Status = managerCon.status.Get()
+				if inboundCon.Status == STATUS_MANAGER_NO_WHITELIST {
+					inboundCon.Status = STATUS_MANAGER_WAITING
+				}
+			} else {
+				if inboundCon.Status == STATUS_MANAGER_SECURED {
+					if inboundCon.CacheHash != managerCon.hash {
+						inboundCon.Status = STATUS_MANAGER_MISMATCH
+					} else {
+						inboundCon.Status = STATUS_MANAGER_SECURED
 					}
+				} else if inboundCon.Status == STATUS_MANAGER_UNSET {
+					inboundCon.Status = STATUS_MANAGER_SECURED
+					inboundCon.CacheHash = managerCon.hash
+				} else {
+					inboundCon.Status = STATUS_MANAGER_SECURED
 				}
 			}
+			status.InboundCons[routeURL] = inboundCon
 		}
 	}
 	// calculate the hash if all are connected
@@ -551,13 +604,13 @@ func (m *NodeHandshake) onEvaluateStatus(req message.RequestInterface) message.R
 }
 
 // getManagerCon returns the manager connection from topology context for the dependency.
-func (m *NodeHandshake) getManagerCon(contextURL mushroom.TopologyURL, depURL string) *ManagerConnection {
+func (m *NodeHandshake) getManagerCon(contextURL string, depURL string) *ManagerConnection {
 	targetURL, err := mushroom.Parse(depURL)
 	if err != nil {
 		return nil
 	}
 	managerURL := targetURL.As(mushroom.SERVICE).New(config.ServiceManagerCategory)
-	target := m.topologyContexts[contextURL.String()][managerURL.String()]
+	target := m.topologyContexts[contextURL][managerURL.String()]
 	if target == nil {
 		return nil
 	}
@@ -863,10 +916,6 @@ func (m *NodeHandshake) secureOneOutbound(contextURL, callerURL mushroom.Topolog
 // 	return protocolClient.NewControl(controlEndpoint.Id, controlEndpoint.Port)
 // }
 
-func (m *NodeHandshake) allowPublicKey(inboundURL, routeURL mushroom.TopologyURL, routePublicKey string) error {
-	return nil
-}
-
 // allowCaller ensures this manager's CURVE public key is listed in dep's
 // parameters.allowed so the dep manager handler can authenticate us.
 func (m *NodeHandshake) allowCaller(depStatus *ServiceStatus) error {
@@ -967,6 +1016,7 @@ func (m *NodeHandshake) setManagerClient(depStatus *ServiceStatus) error {
 
 // whitelistCaller sends WhitelistCaller so this manager is allowed to call the dependency.
 func (m *NodeHandshake) whitelistCaller(contextURL string, depStatus *ServiceStatus) error {
+	fmt.Printf("whitelist caller: contextURL=%s, depStatus=%+v\n", contextURL, depStatus.serviceURL.String())
 	// set the hmac secret for the manager connection
 	if depStatus.managerCon.hmac == "" {
 		depStatus.managerCon.hmac = message.GenerateSecret()
@@ -976,12 +1026,21 @@ func (m *NodeHandshake) whitelistCaller(contextURL string, depStatus *ServiceSta
 		return fmt.Errorf("setManagerClient: %w", err)
 	}
 
+	params := datatype.New().
+		Set("hmac-secret", depStatus.managerCon.hmac).
+		Set("service-url", m.serviceURL.String()).
+		Set("context-url", contextURL)
+
+	fmt.Printf("whitelist caller: dep status to use %s at context %s\n", depStatus.serviceURL.String(), contextURL)
+
+	if !m.serviceURL.Equal(contextURL, mushroom.SERVICE) {
+		fmt.Printf("whitelist caller: computed hash to use %s\n", depStatus.managerCon.hash)
+		params.Set("computed-hash", depStatus.managerCon.hash)
+	}
+
 	msg := message.Request{
-		Command: WhitelistCaller,
-		Parameters: datatype.New().
-			Set("hmac-secret", depStatus.managerCon.hmac).
-			Set("service-url", m.serviceURL.String()).
-			Set("context-url", contextURL),
+		Command:    WhitelistCaller,
+		Parameters: params,
 	}
 
 	signature, err := message.Sign(msg.String(), m.managerSelf.getCurveSecret())
@@ -1474,9 +1533,11 @@ func (m *NodeHandshake) connectManager(contextURL string, depStatus *ServiceStat
 	}
 
 	status := depStatus.managerCon.status.Get()
+	fmt.Printf("connect manager to %s, context=%s, status=%s\n", depStatus.serviceURL.String(), contextURL, status)
 
 	if status == STATUS_MANAGER_UNSET || status == STATUS_MANAGER_NO_WHITELIST {
 		err := m.whitelistCaller(contextURL, depStatus)
+		fmt.Printf("connect manager -> whitelist caller: err=%v\n", err)
 		if err != nil {
 			if errors.Is(err, message.ErrNoCurveKey) {
 				depStatus.managerCon.status.Set(STATUS_MANAGER_NOT_AUTH)
@@ -1548,26 +1609,36 @@ func (m *NodeHandshake) connectManager(contextURL string, depStatus *ServiceStat
 	return nil
 }
 
+// securedDep returns depURL's service status in this context once its manager is connected.
+func (m *NodeHandshake) getDepStatus(contextURL string, depURL mushroom.TopologyURL) *ServiceStatus {
+	deps := m.topologyContexts[contextURL]
+
+	for _, dep := range deps {
+		if dep != nil && dep.serviceURL.Equal(depURL, mushroom.SERVICE) {
+			return dep
+		}
+	}
+	return nil
+}
+
+// securedDep returns depURL's service status in this context once its manager is connected.
+func (m *NodeHandshake) securedDep(contextURL string, depURL mushroom.TopologyURL) (*ServiceStatus, error) {
+	target := m.getDepStatus(contextURL, depURL)
+	if target == nil {
+		return nil, fmt.Errorf("dependency %q is not in context %q", depURL.String(), contextURL)
+	}
+	if target.managerCon == nil || target.managerCon.status.Get() != STATUS_MANAGER_SECURED {
+		return nil, errDepManagerNotConnected
+	}
+	return target, nil
+}
+
 // getSecuredDepPublicKey returns the manager public key of depURL from this context's
 // dependency list. The dependency's manager must already be connected by this handshaking node.
 func (m *NodeHandshake) getSecuredDepPublicKey(contextURL string, depURL mushroom.TopologyURL) (string, error) {
-	deps := m.topologyContexts[contextURL]
-	if len(deps) == 0 {
-		return "", fmt.Errorf("context %q has no dependencies", contextURL)
-	}
-
-	var target *ServiceStatus
-	for _, dep := range deps {
-		if dep != nil && dep.serviceURL.Equal(depURL, mushroom.SERVICE) {
-			target = dep
-			break
-		}
-	}
-	if target == nil {
-		return "", fmt.Errorf("dependency %q is not in context %q", depURL.String(), contextURL)
-	}
-	if target.managerCon == nil || target.managerCon.status.Get() != STATUS_MANAGER_SECURED {
-		return "", errDepManagerNotConnected
+	target, err := m.securedDep(contextURL, depURL)
+	if err != nil {
+		return "", err
 	}
 
 	pubKey := m.publicKeys[target.serviceURL.String()]
@@ -1575,45 +1646,6 @@ func (m *NodeHandshake) getSecuredDepPublicKey(contextURL string, depURL mushroo
 		return "", fmt.Errorf("context %q dependency %q has no manager public key", contextURL, target.serviceURL.String())
 	}
 	return pubKey, nil
-}
-
-// inboundTargetOutboundEdge returns the outbound edge on the inbound caller
-// that pairs with inboundEdge. The caller is inboundEdge.depURL. That outbound
-// must be connected before this manager can secure the inbound edge.
-// If manager is not connected then it returns nil.
-func (m *NodeHandshake) inboundTargetOutboundEdge(contextURL, inboundRouteURL string, inboundEdge *InboundConnection) *OutboundConnection {
-	if inboundEdge == nil {
-		return nil
-	}
-	deps := m.topologyContexts[contextURL]
-	var target *ServiceStatus
-	for _, dep := range deps {
-		if dep != nil && dep.serviceURL.Equal(inboundEdge.depURL, mushroom.SERVICE) {
-			target = dep
-			break
-		}
-	}
-	if target == nil || target.managerCon.status.Get() != STATUS_MANAGER_SECURED {
-		return nil
-	}
-
-	var byCallerRoute, byCalleeRoute *OutboundConnection
-	for outboundRoute, outboundEdge := range target.outboundEdges {
-		if outboundEdge == nil {
-			continue
-		}
-		if inboundEdge.depURL.Equal(outboundRoute, mushroom.ROUTE) {
-			byCallerRoute = outboundEdge
-
-		}
-		if outboundEdge.depURL.Equal(inboundRouteURL, mushroom.ROUTE) {
-			byCalleeRoute = outboundEdge
-		}
-	}
-	if byCallerRoute != nil {
-		return byCallerRoute
-	}
-	return byCalleeRoute
 }
 
 // secureOutboundCons asks the dependency A to allow dependency B to call it.
@@ -1625,9 +1657,6 @@ func (m *NodeHandshake) secureOutboundCons(contextURL string, depStatus *Service
 	pending := make(map[string]*OutboundConnection)
 	items := datatype.New()
 	for routeURL, outboundCon := range depStatus.outboundCons {
-		if outboundCon == nil || outboundCon.status.Get() == STATUS_MANAGER_CHECKING {
-			continue
-		}
 		evaluatedMsg := outboundEvaluations[routeURL]
 		evaluated := evaluatedMsg.Status
 		if evaluated == STATUS_MANAGER_SECURED || evaluated == STATUS_MANAGER_WAITING {
@@ -1635,20 +1664,30 @@ func (m *NodeHandshake) secureOutboundCons(contextURL string, depStatus *Service
 			if evaluated == STATUS_MANAGER_SECURED && outboundCon.status.Get() == STATUS_MANAGER_UNSET {
 				outboundCon.status.Set(STATUS_MANAGER_SECURED)
 				outboundCon.cacheHash = evaluatedMsg.CacheHash
+			} else if evaluated == STATUS_MANAGER_WAITING {
+				outboundCon.status.Set(STATUS_MANAGER_WAITING)
+			} else {
+				if outboundCon.status.Get() == STATUS_MANAGER_SECURED {
+					outboundCon.status.Tick()
+				} else {
+					outboundCon.status.Set(STATUS_MANAGER_SECURED)
+				}
 			}
 			continue
 		}
 		publicKey, err := m.getSecuredDepPublicKey(contextURL, outboundCon.depURL)
 		if errors.Is(err, errDepManagerNotConnected) {
+			fmt.Printf("secure outbound: inbound is not ready. trying to get pubkey of %s, which is outbound con of %s\n", depStatus.serviceURL.String(), outboundCon.depURL.String())
 			continue
 		}
 		if err != nil {
 			if m.logger != nil {
 				m.logger.Error("secureOutboundCons: getDepPublicKey", "contextURL", contextURL, "routeURL", routeURL, "error", err)
+			} else {
+				fmt.Printf("secure outbound: get pub key err: %v\n", err)
 			}
 			continue
 		}
-		outboundCon.status.Set(STATUS_MANAGER_CHECKING)
 		pending[routeURL] = outboundCon
 		items.Set(routeURL, datatype.New().
 			Set("public-key", publicKey).
@@ -1664,6 +1703,7 @@ func (m *NodeHandshake) secureOutboundCons(contextURL string, depStatus *Service
 		defer func() {
 			depStatus.managerCon.lockGoroutine = false
 		}()
+		fmt.Printf("request outbound con security\n")
 		if err := m.requestSecureOutboundCons(contextURL, depStatus.managerCon.client, pending, items); err != nil {
 			if m.logger != nil {
 				m.logger.Error("requestSecureOutboundCons", "contextURL", contextURL, "connections", len(pending), "error", err)
@@ -1786,130 +1826,245 @@ func (m *NodeHandshake) secureOneOutboundCon(contextURL mushroom.TopologyURL, it
 	return nil
 }
 
-// secureInboundCon asks the dependency that owns the inbound edge to
-// whitelist the route for the outbound caller and track that handshake.
-func (m *NodeHandshake) secureInboundCon(contextURL string, depStatus *ServiceStatus, routeURL string, edge *InboundConnection, outboundPublicKey string) error {
-	if depStatus.managerCon == nil || depStatus.managerCon.client == nil {
-		return fmt.Errorf("manager client for %q is not connected", depStatus.serviceURL.String())
+// secureInboundCons asks the dependency that receives the inbound to open a manager
+// connection back to the caller. It runs only when evaluation reports the caller is
+// not known yet, or when a previous attempt was told the dependency is busy.
+func (m *NodeHandshake) secureInboundCons(contextURL string, depStatus *ServiceStatus, inboundEvaluations map[string]EdgeConnectionMsg) {
+	pending := make(map[string]*InboundConnection)
+	items := datatype.New()
+	for routeURL, inboundCon := range depStatus.inboundCons {
+		evaluatedMsg := inboundEvaluations[routeURL]
+		evaluated := evaluatedMsg.Status
+		// recover this service's status after the crash.
+		if evaluated == STATUS_MANAGER_SECURED && inboundCon.status.Get() == STATUS_MANAGER_UNSET {
+			fmt.Printf("secure inbound: secured\n recovering")
+			inboundCon.status.Set(STATUS_MANAGER_SECURED)
+			inboundCon.cacheHash = evaluatedMsg.CacheHash
+			continue
+		}
+		if evaluated == STATUS_MANAGER_BUSY || evaluated == STATUS_MANAGER_WAITING || evaluated == STATUS_MANAGER_SECURED {
+			inboundCon.status.Set(evaluated)
+			continue
+		}
+		target, err := m.securedDep(contextURL, inboundCon.depURL)
+		if errors.Is(err, errDepManagerNotConnected) {
+			fmt.Printf("secure inbound: failed to get public key, target is not secured\n")
+			inboundCon.status.Set(STATUS_MANAGER_UNSET)
+			continue
+		}
+		if err != nil {
+			if m.logger != nil {
+				m.logger.Error("secureInboundCons: securedDep", "contextURL", contextURL, "routeURL", routeURL, "error", err)
+			}
+			continue
+		}
+		// The outbound needs to be secured.
+		outboundCon, ok := target.outboundCons[inboundCon.depURL.String()]
+		if !ok {
+			inboundCon.status.Set(STATUS_MANAGER_UNSET)
+			fmt.Printf("secure inbound cons: outbound not found %s\n", inboundCon.depURL.String())
+			continue
+		}
+		if outboundCon.status.Get() != STATUS_MANAGER_SECURED && outboundCon.status.Get() != STATUS_MANAGER_WAITING {
+			inboundCon.status.Set(STATUS_MANAGER_UNSET)
+			fmt.Printf("secure inbound cons: outbound not secured or waiting %s\n", inboundCon.depURL.String())
+			continue
+		}
+		fmt.Printf("secure inbound cons: outbound secured or waiting %s\n", inboundCon.depURL.String())
+		publicKey := m.publicKeys[target.serviceURL.String()]
+		endpoint := target.managerCon.endpoint
+		if publicKey == "" || endpoint == (message.Endpoint{}) {
+			inboundCon.status.Set(STATUS_MANAGER_UNSET)
+			if m.logger != nil {
+				m.logger.Error("secureInboundCons: missing public key or endpoint", "contextURL", contextURL, "routeURL", routeURL, "depURL", inboundCon.depURL.String())
+			}
+			continue
+		}
+		pending[routeURL] = inboundCon
+		items.Set(routeURL, datatype.New().
+			Set("public-key", publicKey).
+			Set("source-url", routeURL).
+			Set("target-url", inboundCon.depURL.String()).
+			Set("endpoint-id", endpoint.Id).
+			Set("endpoint-port", fmt.Sprint(endpoint.Port)),
+		)
+	}
+	if len(pending) == 0 {
+		return
 	}
 
-	reply, err := depStatus.managerCon.client.Request(&message.Request{
-		Command: SecureInboundEdgeCon,
+	depStatus.managerCon.lockGoroutine = true
+	go func() {
+		defer func() {
+			depStatus.managerCon.lockGoroutine = false
+		}()
+		if err := m.requestSecureInboundCons(contextURL, depStatus.managerCon.client, pending, items); err != nil {
+			if m.logger != nil {
+				m.logger.Error("requestSecureInboundCons", "contextURL", contextURL, "connections", len(pending), "error", err)
+			}
+		}
+	}()
+}
+
+// requestSecureInboundCons sends every pending inbound connection to the one
+// dependency in a single SecureInboundCon request. The reply maps each route to
+// the hash the dependency computed. A connection missing from the reply is set
+// back to manager-unset.
+func (m *NodeHandshake) requestSecureInboundCons(contextURL string, con *topology.Client, pending map[string]*InboundConnection, items datatype.KeyValue) error {
+	unsetAll := func() {
+		for _, inboundCon := range pending {
+			inboundCon.status.Set(STATUS_MANAGER_UNSET)
+		}
+	}
+
+	reply, err := con.Request(&message.Request{
+		Command: SecureInboundCon,
 		Parameters: datatype.New().
 			Set("context-url", contextURL).
 			Set("service-url", m.serviceURL.String()).
-			Set("outbound-public-key", outboundPublicKey).
-			Set("inbound-dep-url", edge.depURL.String()).
-			Set("inbound-route-url", routeURL),
+			Set("inbound-cons", items),
 	})
 	if err != nil {
-		return fmt.Errorf("socket.Request(%q): %w", SecureInboundEdgeCon, err)
+		unsetAll()
+		return fmt.Errorf("socket.Request(%q): %w", SecureInboundCon, err)
 	}
 	if !reply.IsOK() {
+		unsetAll()
 		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
 	}
-	edge.status.Set(STATUS_ROUTE_SECURED)
+
+	raw, err := reply.ReplyParameters().NestedValue("inbound-cons")
+	if err != nil {
+		unsetAll()
+		return fmt.Errorf("reply.ReplyParameters().NestedValue('inbound-cons'): %w", err)
+	}
+	accepted := map[string]string{}
+	if err := raw.Interface(&accepted); err != nil {
+		unsetAll()
+		return fmt.Errorf("inbound-cons.Interface: %w", err)
+	}
+	for routeURL, inboundCon := range pending {
+		hash := accepted[routeURL]
+		if hash == "" {
+			inboundCon.status.Set(STATUS_MANAGER_UNSET)
+			continue
+		}
+		inboundCon.cacheHash = hash
+		inboundCon.status.Set(STATUS_MANAGER_WAITING)
+
+		target, _ := m.securedDep(contextURL, inboundCon.depURL)
+		if target != nil {
+			target.outboundCons[inboundCon.depURL.String()].cacheHash = hash
+		}
+	}
 	return nil
 }
 
-// onSecureInboundCon is the dependency side of secureInboundCon.
-// It records the inbound on the caller dependency, whitelists that route
-// (the deps-in-deps half of SecureEdges), then handshakes that caller and
-// connects its manager.
+// onSecureInboundCon is the dependency side of secureInboundCons.
+// Each accepted caller is stored as a manager connection with a client.
+// handshakeDep connects that client afterwards.
 func (m *NodeHandshake) onSecureInboundCon(req message.RequestInterface) message.ReplyInterface {
+	fmt.Printf("on secure inbound con >\n")
 	contextURL, _, err := getServiceUrls(req)
 	if err != nil {
 		return req.Fail(fmt.Sprintf("getServiceUrls: %v", err))
 	}
 
-	publicKey, err := req.RouteParameters().StringValue("outbound-public-key")
+	items, err := getSecureItems(req, "inbound-cons", false)
 	if err != nil {
-		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('outbound-public-key'): %v", err))
-	}
-	if publicKey == "" {
-		return req.Fail("outbound-public-key is required")
+		return req.Fail(fmt.Sprintf("getSecureItems: %v", err))
 	}
 
-	rawRouteURL, err := req.RouteParameters().StringValue("inbound-route-url")
-	if err != nil {
-		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('inbound-route-url'): %v", err))
+	accepted := datatype.New()
+	var firstErr error
+	for routeURL, item := range items {
+		hash, err := m.secureOneInboundCon(contextURL, item)
+		if err != nil {
+			if m.logger != nil && !errors.Is(err, errManagerConnectionBusy) {
+				m.logger.Error("secureOneInboundCon", "contextURL", contextURL.String(), "routeURL", routeURL, "error", err)
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		accepted.Set(routeURL, hash)
 	}
-	if rawRouteURL == "" {
-		return req.Fail("inbound-route-url is required")
+	if len(accepted) == 0 {
+		return req.Fail(fmt.Sprintf("secure inbound connections: %v", firstErr))
 	}
-	inboundRoute, err := mushroom.Parse(rawRouteURL)
-	if err != nil {
-		return req.Fail(fmt.Sprintf("mushroom.Parse(%q): %v", rawRouteURL, err))
-	}
-	if !inboundRoute.Equal(m.serviceURL, mushroom.SERVICE) {
-		return req.Fail(fmt.Sprintf("inbound route %q is not on this service", inboundRoute.String()))
-	}
+	fmt.Printf("on secure inbound con <\n")
+	return req.Ok(datatype.New().Set("inbound-cons", accepted))
+}
 
-	rawDepURL, err := req.RouteParameters().StringValue("inbound-dep-url")
-	if err != nil {
-		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('inbound-dep-url'): %v", err))
+// secureOneInboundCon opens one manager connection to the inbound caller.
+// A locked client is left in place and reported busy so the root comes back later.
+func (m *NodeHandshake) secureOneInboundCon(contextURL mushroom.TopologyURL, item outboundSecureItem) (string, error) {
+	if item.EndpointID == "" {
+		return "", fmt.Errorf("endpoint-id is required")
 	}
-	if rawDepURL == "" {
-		return req.Fail("inbound-dep-url is required")
-	}
-	inboundDepURL, err := mushroom.Parse(rawDepURL)
+	port, err := strconv.ParseUint(item.EndpointPort, 10, 64)
 	if err != nil {
-		return req.Fail(fmt.Sprintf("mushroom.Parse(%q): %v", rawDepURL, err))
+		return "", fmt.Errorf("endpoint-port: %w", err)
+	}
+	inboundDepURL, err := mushroom.Parse(item.TargetURL)
+	if err != nil {
+		return "", fmt.Errorf("mushroom.Parse(%q): %w", item.TargetURL, err)
 	}
 
 	managerLink := inboundDepURL.As(mushroom.SERVICE).New(config.ServiceManagerCategory)
-	zap.AuthCurveAdd(m.serviceURL.As(mushroom.HANDLER).String(), publicKey, managerLink.As(mushroom.HANDLER))
-	zap.AuthCurveAdd(inboundRoute.As(mushroom.HANDLER).String(), publicKey, managerLink.As(mushroom.HANDLER))
-	m.publicKeys[managerLink.String()] = publicKey
+	zap.AuthCurveAdd(m.serviceURL.As(mushroom.HANDLER).String(), item.PublicKey, managerLink.As(mushroom.HANDLER))
+	m.publicKeys[managerLink.String()] = item.PublicKey
 
 	depStatus := m.initiateDepServiceStatus(contextURL.String(), managerLink)
+	if depStatus.managerCon != nil && depStatus.managerCon.client != nil && depStatus.managerCon.lockGoroutine {
+		depStatus.managerCon.halt = true
+		depStatus.managerCon.status.Set(STATUS_MANAGER_BUSY)
+		return "", errManagerConnectionBusy
+	}
 	if depStatus.managerCon == nil {
 		depStatus.managerCon = &ManagerConnection{}
 	}
-
-	// Route secret whitelists the inbound. A separate manager secret is what
-	// the handshake loop tracks for this caller.
-	routeHmac := message.GenerateSecret()
-	if depStatus.managerCon.hmac == "" {
-		depStatus.managerCon.hmac = message.GenerateSecret()
-	}
-
-	selfService, err := m.managerSelf.selfService()
-	if err != nil {
-		return req.Fail(fmt.Sprintf("selfService: %v", err))
-	}
-	if _, err := m.managerSelf.secureInbound(inboundRoute, routeHmac, handlerControlTimeout(selfService)); err != nil {
-		return req.Fail(fmt.Sprintf("secureInbound(%q): %v", inboundRoute.String(), err))
-	}
-
+	depStatus.managerCon.halt = false
 	if depStatus.managerCon.client != nil {
 		_ = depStatus.managerCon.client.Close()
 		depStatus.managerCon.client = nil
 	}
-
-	depStatus.managerCon.lockGoroutine = true
-	defer func() {
-		depStatus.managerCon.lockGoroutine = false
-	}()
-
-	if depStatus.inbounds == nil {
-		depStatus.inbounds = make(map[string]*InboundConnection)
+	depStatus.managerCon.endpoint = message.NewEndpoint(item.EndpointID, port)
+	depStatus.managerCon.hmac = message.GenerateSecret()
+	if endpoint := depStatus.managerCon.endpoint; endpoint.IsIpc() {
+		depStatus.protocol = "ipc"
+	} else if endpoint.IsRemote() {
+		depStatus.protocol = "tcp"
+	} else {
+		depStatus.protocol = "inproc"
 	}
-	depStatus.inbounds[inboundDepURL.String()] = &InboundConnection{
-		status: NewConnectionStatus(STATUS_ROUTE_WAITING),
-		depURL: inboundRoute,
-		hmac:   routeHmac,
+	if err := m.setManagerClient(depStatus); err != nil {
+		return "", fmt.Errorf("setManagerClient: %w", err)
 	}
 
-	if err := m.whitelistCaller(contextURL.String(), depStatus); err != nil {
-		return req.Fail(fmt.Sprintf("whitelistCaller(%q): %v", managerLink.String(), err))
+	hash := message.ComputeCacheHash(
+		m.serviceURL.String(),
+		managerLink.String(),
+		m.publicKeys[m.serviceURL.As(mushroom.HANDLER).String()],
+		item.PublicKey,
+		depStatus.managerCon.hmac,
+	)
+	depStatus.managerCon.hash = hash
+	depStatus.managerCon.status.Set(STATUS_MANAGER_NO_WHITELIST)
+	fmt.Printf("set dep status at context=%s, depURL=%s\n", contextURL.String(), managerLink.String())
+	fmt.Printf("topology context status: %s\n", m.topologyContexts[contextURL.String()][managerLink.String()].managerCon.status.Get())
+	// test until we dont set inbound edges
+	m.topologyContexts[contextURL.String()][managerLink.String()].inbounds = make(map[string]*InboundConnection)
+	m.topologyContexts[contextURL.String()][managerLink.String()].inbounds[managerLink.String()] = &InboundConnection{
+		depURL: managerLink,
+		status: ConnectionStatus{
+			status: STATUS_MANAGER_WAITING,
+		},
 	}
-	depStatus.managerCon.status.Set(STATUS_MANAGER_WAITING)
-	if err := m.connectManager(contextURL.String(), depStatus); err != nil {
-		return req.Fail(fmt.Sprintf("connectManager(%q): %v", managerLink.String(), err))
-	}
-	fmt.Printf("onSecureInboundCon: handshake includes initiator %s for inbound %s (context %s)\n", managerLink.String(), inboundRoute.String(), contextURL.String())
-	return req.Ok()
+
+	m.maybeStartBackgroundHandshake()
+	return hash, nil
 }
 
 func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus) {
@@ -1922,7 +2077,67 @@ func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus
 	}
 	afterStatus := depStatus.managerCon.status.Get()
 	if preStatus != afterStatus {
-		fmt.Printf("Dependency status changed. StatusChange(%s -> %s), URL=%s\n", preStatus, afterStatus, depStatus.serviceURL.String())
+		// dependency disconnected
+		if preStatus == STATUS_MANAGER_SECURED {
+			fmt.Printf("\t!!!! Dependency disconnected after secure establishment. URL=%s, status=%s\n", depStatus.serviceURL.String(), afterStatus)
+			if len(depStatus.inboundCons) > 0 {
+				fmt.Printf("\tHas inbound connections to reset\n")
+				for _, inboundCon := range depStatus.inboundCons {
+					inboundCon.status.Set(STATUS_MANAGER_UNSET)
+					inboundCon.cacheHash = ""
+					inboundCon.hmac = ""
+					target := m.getDepStatus(contextURL, inboundCon.depURL)
+					fmt.Printf("\tresetting the outbound connection. outbound con: %s found? %v\n", inboundCon.depURL.String(), target != nil)
+					if target == nil {
+						if m.logger != nil {
+							m.logger.Error("disconnected: getManagerCon(inboundCon.target) not found")
+						} else {
+							fmt.Printf("disconnected: getManagerCon(inboundCon.target) not found")
+						}
+					} else {
+						_, ok := target.outboundCons[inboundCon.depURL.String()]
+						if !ok {
+							fmt.Printf("outbound connection not found\n")
+						} else {
+							fmt.Printf("\tresetting outbound cons too\n")
+							target.outboundCons[inboundCon.depURL.String()].status.Set(STATUS_MANAGER_UNSET)
+							target.outboundCons[inboundCon.depURL.String()].cacheHash = ""
+							target.outboundCons[inboundCon.depURL.String()].hmac = ""
+						}
+					}
+				}
+			}
+
+			if len(depStatus.outboundCons) > 0 {
+				fmt.Printf("\tHas outbound connections to reset\n")
+				for _, inboundCon := range depStatus.outboundCons {
+					inboundCon.status.Set(STATUS_MANAGER_UNSET)
+					inboundCon.cacheHash = ""
+					inboundCon.hmac = ""
+					target := m.getDepStatus(contextURL, inboundCon.depURL)
+					fmt.Printf("\tresetting the inbound connection. outbound con: %s found? %v\n", inboundCon.depURL.String(), target != nil)
+					if target == nil {
+						if m.logger != nil {
+							m.logger.Error("disconnected: getManagerCon(inboundCon.target) not found")
+						} else {
+							fmt.Printf("disconnected: getManagerCon(inboundCon.target) not found")
+						}
+					} else {
+						_, ok := target.inboundCons[inboundCon.depURL.String()]
+						if !ok {
+							fmt.Printf("inbound connection not found\n")
+						} else {
+							fmt.Printf("")
+							target.inboundCons[inboundCon.depURL.String()].status.Set(STATUS_MANAGER_UNSET)
+							target.inboundCons[inboundCon.depURL.String()].cacheHash = ""
+							target.inboundCons[inboundCon.depURL.String()].hmac = ""
+						}
+					}
+				}
+			}
+		} else {
+			fmt.Printf("\t!!!Dependency status changed. StatusChange(%s -> %s), URL=%s\n", preStatus, afterStatus, depStatus.serviceURL.String())
+		}
 	}
 
 	if depStatus.managerCon.halt {
@@ -1939,9 +2154,6 @@ func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus
 				m.logger.Error("evaluateStatus", "contextURL", contextURL, "error", err)
 			}
 		} else {
-			if len(depStatus.inbounds) > 0 {
-				fmt.Printf("dep has inbound for this service secure it\n")
-			}
 			if len(depStatus.outbounds) > 0 {
 				if status.Outbounds == nil {
 					if m.logger != nil {
@@ -1951,53 +2163,29 @@ func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus
 					m.secureOutbounds(contextURL, depStatus, status.Outbounds)
 				}
 			}
-			// if depStatus.inboundEdges != nil {
-			// 	for routeURL, inboundEdge := range depStatus.inboundEdges {
-			// 		outboundEdge := m.inboundTargetOutboundEdge(contextURL, routeURL, inboundEdge)
-			// 		if outboundEdge == nil {
-			// 			fmt.Printf("waiting for outbound to allow inbound edge (%s) since its nil\n", inboundEdge.depURL.String())
-			// 			if m.logger != nil {
-			// 				m.logger.Error("handshakeDep.inboundEdges: inboundTargetOutboundEdge: outbound edge is nil", "contextURL", contextURL, "routeURL", routeURL, "inboundURL", inboundEdge.depURL.String())
-			// 			}
-			// 			continue
-			// 		}
-			// 		outboundStatus := outboundEdge.status.Get()
-			// 		// the inbound securing requires the outbound to whitelist inbound manager
-			// 		if outboundStatus != STATUS_ROUTE_SECURED && outboundStatus != STATUS_ROUTE_WAITING {
-			// 			fmt.Printf("waiting for outbound to allow inbound edge (%s)\n", inboundEdge.depURL.String())
-			// 			continue
-			// 		}
-			// 		fmt.Printf("inboundEdge connection >: %s\n", outboundStatus)
-			// 		if inboundEdge.status.Get() == STATUS_ROUTE_SECURED || inboundEdge.status.Get() == STATUS_ROUTE_WAITING {
-			// 			continue
-			// 		}
-			// 		pubKey, err := m.getDepPublicKey(contextURL, inboundEdge.depURL)
-			// 		fmt.Printf("inboundEdge connection public key retreival: %s\n", outboundStatus)
-			// 		if errors.Is(err, errDepManagerNotConnected) {
-			// 			fmt.Printf("waiting for outbound to allow inbound edge (%s)\n", inboundEdge.depURL.String())
-			// 			continue
-			// 		}
-			// 		if err != nil {
-			// 			if m.logger != nil {
-			// 				m.logger.Error("getDepPublicKey", "contextURL", contextURL, "routeURL", routeURL, "error", err)
-			// 			}
-			// 			continue
-			// 		}
-			// 		fmt.Printf("secureInboundCon(%s)\n", inboundEdge.depURL.String())
-			// 		if err := m.secureInboundCon(contextURL, depStatus, routeURL, inboundEdge, pubKey); err != nil {
-			// 			fmt.Printf("secureInboundCon(%s): %v\n", inboundEdge.depURL.String(), err)
-			// 			if m.logger != nil {
-			// 				m.logger.Error("secureInboundCon", "contextURL", contextURL, "routeURL", routeURL, "error", err)
-			// 			}
-			// 		}
-			// 	}
-			// }
+			if len(depStatus.inboundCons) > 0 {
+				if status.InboundCons == nil {
+					if m.logger != nil {
+						m.logger.Error("dependency not returned evaluated inbound connections when trying to call secureInboundCons", "contextURL", contextURL, "depURL", depStatus.serviceURL.String())
+					}
+				} else {
+					fmt.Printf("handshake dep: has inbound connections. service = %s\n", depStatus.serviceURL.String())
+					for _, inboundCon := range depStatus.inboundCons {
+						fmt.Printf("               inbound URL = %s, status = %s\n", inboundCon.depURL.String(), inboundCon.status.Get())
+					}
+					m.secureInboundCons(contextURL, depStatus, status.InboundCons)
+				}
+			}
 			if len(depStatus.outboundCons) > 0 {
 				if status.OutboundCons == nil {
 					if m.logger != nil {
 						m.logger.Error("dependency not returned evaluated outbound connections when trying to call secureOutboundCon", "contextURL", contextURL, "depURL", depStatus.serviceURL.String())
 					}
 				} else {
+					fmt.Printf("handshake dep: has outbound connections. service = %s\n", depStatus.serviceURL.String())
+					for _, outboundCon := range depStatus.outboundCons {
+						fmt.Printf("               outbound URL = %s, status = %s\n", outboundCon.depURL.String(), outboundCon.status.Get())
+					}
 					m.secureOutboundCons(contextURL, depStatus, status.OutboundCons)
 				}
 			}
@@ -2014,6 +2202,7 @@ func (m *NodeHandshake) Handshake() error {
 		for _, depStatus := range deps {
 			// if context is dependency, then context setter handshakes with it so skip here.
 			if !depStatus.isHandshakeable(contextURL, m.serviceURL.String()) {
+				fmt.Printf("handshake should skip skipped %s, context=%s\n", depStatus.serviceURL.String(), contextURL)
 				continue
 			}
 
@@ -2023,30 +2212,7 @@ func (m *NodeHandshake) Handshake() error {
 		}
 	}
 
-	// selfInDepsDone := make([]string, 0, len(depURLs))
-	// 1. whitelist, and probe service running
-
-	// 2. whitelist manager in deps
-	// managerInDepWhitelisted := make(map[string]bool, len(selfInDepsDone))
 	// for _, depURL := range selfInDepsDone {
-	// 	wg.Add(1)
-	// 	go func(depURL string) {
-	// 		defer wg.Done()
-	// 		if err := m.whitelistManagerInDeps(depURL); err != nil {
-	// 			errCh <- fmt.Errorf("whitelistManagerInDeps(%q): %w", depURL, err)
-	// 			return
-	// 		}
-	// 		mu.Lock()
-	// 		managerInDepWhitelisted[depURL] = true
-	// 		mu.Unlock()
-	// 	}(depURL)
-	// }
-	// wg.Wait()
-
-	// for _, depURL := range selfInDepsDone {
-	// 	if !managerInDepWhitelisted[depURL] {
-	// 		continue
-	// 	}
 	// 	wg.Add(1)
 	// 	go func(depURL string) {
 	// 		defer wg.Done()

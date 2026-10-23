@@ -145,7 +145,7 @@ func proxyManagerWhitelistCommands() []string {
 		SecureOutboundEdges,
 		SecureInboundEdges,
 		SecureOutboundCon,
-		SecureInboundEdgeCon,
+		SecureInboundCon,
 	}
 }
 
@@ -1545,9 +1545,9 @@ func (m *ProxyManager) Start() error {
 			return fmt.Errorf(`handler.Route("%s"): %w`, SecureOutboundCon, err)
 		}
 	}
-	if !m.Interface.IsRouteExist(SecureInboundEdgeCon) {
-		if err := m.Interface.Route(SecureInboundEdgeCon, m.NodeHandshake.onSecureInboundCon); err != nil {
-			return fmt.Errorf(`handler.Route("%s"): %w`, SecureInboundEdgeCon, err)
+	if !m.Interface.IsRouteExist(SecureInboundCon) {
+		if err := m.Interface.Route(SecureInboundCon, m.NodeHandshake.onSecureInboundCon); err != nil {
+			return fmt.Errorf(`handler.Route("%s"): %w`, SecureInboundCon, err)
 		}
 	}
 	if err := m.NodeHandshake.start(); err != nil {

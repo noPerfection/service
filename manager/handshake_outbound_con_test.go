@@ -223,16 +223,9 @@ func TestEvaluateOutboundConsCallerIsNotContext(t *testing.T) {
 				},
 			},
 		}
-		checking := "pkg:$?var=services[name:caller]&category=main&command=other"
-		status := evalOutboundCons(t, m, contextURL, callerURL, map[string]EdgeConnectionMsg{
-			route:    sent[route],
-			checking: {Status: STATUS_MANAGER_CHECKING, DepURL: sent[route].DepURL},
-		})
+		status := evalOutboundCons(t, m, contextURL, callerURL, sent)
 		if got := status.OutboundCons[route].Status; got != STATUS_MANAGER_NOT_FOUND {
 			t.Fatalf("status = %s, want %s", got, STATUS_MANAGER_NOT_FOUND)
-		}
-		if got := status.OutboundCons[checking].Status; got != STATUS_MANAGER_CHECKING {
-			t.Fatalf("checking status = %s, want %s", got, STATUS_MANAGER_CHECKING)
 		}
 	})
 }

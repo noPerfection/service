@@ -20,12 +20,9 @@ const (
 
 	// STATUS_MANAGER_* is set between manager-to-manager connection in any topology:
 	// root-to-dependency, and for dependency-to-dependency managers.
-	STATUS_MANAGER_UNSET     = "manager-unset"     // initial status, set by root initially.
-	STATUS_MANAGER_NOT_FOUND = "manager-not-found" // set by dependency in status evaluation.
-	STATUS_MANAGER_SECURED   = "manager-secured"   // the connection between managers is established correctly. tldr; it works
-	STATUS_MANAGER_CHECKING  = "manager-checking"  // is set by root regarding the inboundConnections and outboundConnections that
-	// their handshaking is going on. If its set, then handshakeDep will skip checking the evaluateStatus until previous secureOutboundConnection
-	// or secureInboundConnection is done.
+	STATUS_MANAGER_UNSET        = "manager-unset"        // initial status, set by root initially.
+	STATUS_MANAGER_NOT_FOUND    = "manager-not-found"    // set by dependency in status evaluation.
+	STATUS_MANAGER_SECURED      = "manager-secured"      // the connection between managers is established correctly. tldr; it works
 	STATUS_MANAGER_WAITING      = "manager-waiting"      // is set by dependency managers for dependency-to-dependency manager connection within root context. Its set in the status evaluation of dependency and indicates it waits for other dependency's handshake.
 	STATUS_MANAGER_MISMATCH     = "manager-mismatch"     // computed hash of hmac and public keys does not match. Set while evaluating outbound or inbound connections.
 	STATUS_MANAGER_BUSY         = "manager-busy"         // is set by secureInboundConnection if root tries to overwrite it. It indicates the dependency is handshaking, and asks to come back.
@@ -153,8 +150,13 @@ func (s *ServiceStatus) isHandshakeable(contextURL string, callerURL string) boo
 	if contextURL != callerURL && s.managerCon.client == nil {
 		return false
 	}
-	return len(s.inbounds) > 0 || len(s.inboundCons) > 0 || len(s.outboundCons) > 0 ||
+	hasData := len(s.inbounds) > 0 || len(s.inboundCons) > 0 || len(s.outboundCons) > 0 ||
 		len(s.inboundEdges) > 0 || len(s.outboundEdges) > 0 || len(s.outbounds) > 0
+
+	if !hasData {
+		fmt.Printf("not handshakeable because no data such as outbounds or inbounds\n")
+	}
+	return hasData
 }
 
 func (s *ServiceStatus) toMsg() *ServiceStatusMsg {
@@ -162,10 +164,14 @@ func (s *ServiceStatus) toMsg() *ServiceStatusMsg {
 	if len(s.inboundCons) > 0 {
 		msg.InboundCons = make(map[string]EdgeConnectionMsg)
 		for depURL, inboundCon := range s.inboundCons {
-			msg.InboundCons[depURL] = EdgeConnectionMsg{
+			edge := EdgeConnectionMsg{
 				Status: inboundCon.status.Get(),
 				DepURL: inboundCon.depURL.String(),
 			}
+			if inboundCon.cacheHash != "" {
+				edge.CacheHash = inboundCon.cacheHash
+			}
+			msg.InboundCons[depURL] = edge
 		}
 	}
 	if len(s.outboundCons) > 0 {

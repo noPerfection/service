@@ -139,7 +139,6 @@ Is lets know the dependency a private key that it allows other dependency to acc
 
 It runs in a goroutine.
 If status from `p(d)` is `STATUS_MANAGER_WAITING` then it skips it.
-If `i(h)` own status for outbound connection is `STATUS_MANAGER_CHECKING` skips otherwise sets it
 
 It gets the public key of `p(u)`: if `p(u)`'s manager status is not secured it returns an nil instead public key. In this case secure outbound connection halts by setting status to `STATUS_MANAGER_UNSET`.
 
@@ -204,7 +203,6 @@ Is establishing the hmac and whitelisting for the inbound defined in inbound con
 
 It runs in a goroutine.
 If status from `p(u)` is NOT `STATUS_MANAGER_WAITING` then it skips it.
-If `i(h)` own status for inbound connection is `STATUS_MANAGER_CHECKING` skips otherwise sets it
 
 It gets the public key of `p(d)`: if `p(d)`'s manager status is not secured it returns a nil instead public key. In this case secure outbound connection halts by setting status to `STATUS_MANAGER_UNSET`.
 
@@ -291,7 +289,7 @@ if status from service is CHECKING, simply skip it.
 inverts the dependency's inbound connection sent by route to inbound's target's manager connection in the dependency.
 it checks for the manager client, and if its not set (like in first time) it will return `STATUS_MANAGER_NOT_FOUND`.
 if manager status is not secured it will return that status simply.
-if manager status is secured, it will compare the hash (that is received from the root) and if mismatch will return status `STATUS_MANAGER_MISMATCH`. Otherwise it will return `STATUS_MANAGER_SECURED`.
+if manager status is secured and received status are secured, then both of their hash (that is received from the root) will be compared. if mismatch will return status `STATUS_MANAGER_MISMATCH`. Otherwise it will return `STATUS_MANAGER_SECURED`.
 
 ### `WhitelistCaller` handling function
 It receives the hmac from the caller and calls own manager's whitelist function.
@@ -327,7 +325,6 @@ STATUS_MANAGER_* is set between manager to manager connection in any topology co
 STATUS_MANAGER_UNSET is set by the root initially. It means its not yet done anything for the security.
 STATUS_MANAGER_NOT_FOUND is set by the dependency regarding the outbound or inbound connections.
 STATUS_MANAGER_SECURED is set when manager connection is established and its correct.
-STATUS_MANAGER_CHECKING is set by secureOutboundConnection, secureInboundConnection in the beginning. If the connection to dependency takes longer time, then next handshake will not call secure* methods again by until previous function not completes.
 STATUS_MANAGER_WAITING is set by the secureOutboundConnection internally. It indicates that it has topology context from root, and waits actual connection from the service.
 STATUS_MANAGER_MISMATCH is set by the secureOutboundConnection internally. It indicates that some hack and attempt to rewrite the public keys or hmac. The computed hash is for the edge cases when an author wants to change the compromised hmac or private keys. Although private key changing will automatically resolve it, but its not the same for hmac. I hope it will be just a scare code but no one actually reaches it.
 STATUS_MANAGER_BUSY is set by secureInboundConnection if root tries to overwrite it. It indicates the dependency is handshaking, and asks to come back.
@@ -367,6 +364,13 @@ At the end it will have:
     a. probe service is running, internally it will lock it.
     b. evaluate status in goroutine, before goroutine it locks, and after goroutine it unlocks it.
     c. gather all security stuff, and lock goroutine and unlock after SecureEdge.
+
+PS: only, after implementing secure edge's
+
+12. if secured -> unsecured in connect manager, then it should reset the outbounds, inbounds, and all others in it as well.
+if its inbound cons, then it should find its target and in the target reset the status.
+
+13. how to show the status of the current updates and liveness using iostream perhaps iostream based app that shows the reverse proxy?
 
 ---
 For the first live version of the noPerfection we need to implement the todo 4, 7, 8, 9 and 10.
