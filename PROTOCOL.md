@@ -274,12 +274,11 @@ if context and calling service urls match then:
     if manager connection is `STATUS_MANAGER_SECURED`:
         then, checks the status of the outbound connection in the root.
         if root's outbound connection status is `STATUS_MANAGER_UNSET`, it will return `STATUS_MANAGER_SECURED` and computed hash. it means the root is crashed and lost status, evaluating status restores the state for root.
+        if root's outbound connection status is `STATUS_MANAGER_ERR`,
+            it will set manager connection to `STATUS_MANAGER_UNSET`
         if root's outbound connection status is also `STATUS_MANAGER_SECURED`, it will compare the computed hash.
             if hash mismatches it returns `STATUS_MANAGER_MISMATCH`.
             if hash matches it returns `STATUS_MANAGER_SECURED`.
-if context and calling service urls mismatch then:
-    checks does it exist in the topology context as context, calling service and does it exist manager connection without client. if not skips otherwise checks the status. if status is secured, ticks it.
-    Otherwise, it returns `STATUS_MANAGER_NOT_FOUND`.
 
 ---
 the caller will tick its own topology context if its secured and evaluating status also returns secured status.
@@ -371,6 +370,13 @@ PS: only, after implementing secure edge's
 if its inbound cons, then it should find its target and in the target reset the status.
 
 13. how to show the status of the current updates and liveness using iostream perhaps iostream based app that shows the reverse proxy?
+
+14. Make sure to recover and catch the configuration's race trace.
+
+What if root, and dependencies are starting at the same time?
+What if root instantly stops and restarts, and dependencies randomly do it as well?
+What if topology is own for a dependency and root is embedding it and need to restart the dependency?
+What if dependency restarts instantly?
 
 ---
 For the first live version of the noPerfection we need to implement the todo 4, 7, 8, 9 and 10.

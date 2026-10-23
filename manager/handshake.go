@@ -557,6 +557,8 @@ func (m *NodeHandshake) onEvaluateStatus(req message.RequestInterface) message.R
 			case STATUS_MANAGER_SECURED:
 				if outboundCon.Status == STATUS_MANAGER_SECURED && outboundCon.CacheHash != managerCon.hash {
 					outboundCon.Status = STATUS_MANAGER_MISMATCH
+				} else if outboundCon.Status == STATUS_MANAGER_ERR {
+					managerCon.status.Set(STATUS_MANAGER_UNSET)
 				} else {
 					// Includes a root that crashed back to unset: return secured and the computed hash.
 					outboundCon.Status = STATUS_MANAGER_SECURED
@@ -564,6 +566,7 @@ func (m *NodeHandshake) onEvaluateStatus(req message.RequestInterface) message.R
 				}
 			default:
 				outboundCon.Status = managerCon.status.Get()
+				managerCon.status.Tick()
 			}
 			fmt.Printf("on evaluate status: outboundCon status=%s\n", outboundCon.Status)
 			status.OutboundCons[routeURL] = outboundCon
@@ -2100,7 +2103,7 @@ func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus
 							fmt.Printf("outbound connection not found\n")
 						} else {
 							fmt.Printf("\tresetting outbound cons too\n")
-							target.outboundCons[inboundCon.depURL.String()].status.Set(STATUS_MANAGER_UNSET)
+							target.outboundCons[inboundCon.depURL.String()].status.Set(STATUS_MANAGER_ERR)
 							target.outboundCons[inboundCon.depURL.String()].cacheHash = ""
 							target.outboundCons[inboundCon.depURL.String()].hmac = ""
 						}
@@ -2128,7 +2131,7 @@ func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus
 							fmt.Printf("inbound connection not found\n")
 						} else {
 							fmt.Printf("")
-							target.inboundCons[inboundCon.depURL.String()].status.Set(STATUS_MANAGER_UNSET)
+							target.inboundCons[inboundCon.depURL.String()].status.Set(STATUS_MANAGER_ERR)
 							target.inboundCons[inboundCon.depURL.String()].cacheHash = ""
 							target.inboundCons[inboundCon.depURL.String()].hmac = ""
 						}
