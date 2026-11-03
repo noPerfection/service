@@ -9,7 +9,6 @@ import (
 	protocolClient "github.com/noPerfection/protocol/client"
 	protocolHandler "github.com/noPerfection/protocol/handler"
 	"github.com/noPerfection/protocol/message"
-	"github.com/noPerfection/service/handlers"
 	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/service/zap"
 	"github.com/noPerfection/topology"
@@ -123,7 +122,7 @@ func startFakeCalleeManager(t *testing.T, service topologyConfig.Service, allowe
 	publishManagerPublicKey(t, service.Name, pub)
 
 	t.Cleanup(func() {
-		_ = handlers.CloseViaControl(handler)
+		_ = handler.Close()
 	})
 	return callee
 }
@@ -190,7 +189,7 @@ func startLifecycleCallerManager(
 	require.NoError(t, manager.Start())
 
 	t.Cleanup(func() {
-		_ = manager.Close()
+		_ = manager.StopService(serviceURL.AsDereference().String())
 	})
 	return manager, serviceURL
 }

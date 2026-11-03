@@ -209,7 +209,7 @@ func TestStartReturnsHandlerStartError(t *testing.T) {
 	t.Cleanup(func() {
 		handlers := []protocolHandler.Interface{blocker}
 		for _, handler := range handlers {
-			require.NoError(t, CloseViaControl(handler))
+			require.NoError(t, handler.Close())
 		}
 	})
 

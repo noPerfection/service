@@ -212,6 +212,10 @@ func (proxy *Proxy) Start() error {
 		err = fmt.Errorf("addHardcodedEndpointsToTopology: %w", err)
 		goto errOccurred
 	}
+	if err = proxy.WithHardcodedTopology.addHardcodedServiceParamsToTopology(proxy.topology()); err != nil {
+		err = fmt.Errorf("addHardcodedServiceParamsToTopology: %w", err)
+		goto errOccurred
+	}
 
 	serviceLink, err = proxy.topology().GetLink(proxy.name)
 	if err != nil {
@@ -402,34 +406,29 @@ func (proxy *Proxy) addAllowedManagerClients(serviceConfig config.Service) error
 		if err != nil {
 			return fmt.Errorf("entryMap.mushroom.Parse('%s'): %w", url, err)
 		}
-		zap.AuthCurveAdd(proxy.mushroomURL.As(mushroom.HANDLER).String(), pubKey, mushroomURL.As(mushroom.HANDLER))
+		managerHandlerURL := proxy.mushroomURL.New(config.ServiceManagerCategory)
+		zap.AuthCurveAdd(managerHandlerURL.String(), pubKey, mushroomURL.As(mushroom.HANDLER))
 	}
 
 	return nil
 }
 
 func (proxy *Proxy) Stop() error {
-	if proxy.manager != nil && proxy.manager.Running() {
-		if err := proxy.TopologyConnection.closeTopologyClient(); err != nil {
-			return fmt.Errorf("closeTopologyClient: %w", err)
-		}
-		if err := proxy.manager.StopService(proxy.name); err != nil {
-			return err
-		}
-		if err := proxy.ProxySetup.Close(); err != nil {
-			return fmt.Errorf("proxyHandlers.Close: %w", err)
-		}
+	if proxy.manager != nil && !proxy.manager.Running() {
 		return nil
 	}
 
-	if proxy.manager != nil {
-		_ = proxy.manager.StopService(proxy.name)
+	var stopErr error
+	if err := proxy.TopologyConnection.closeTopologyClient(); err != nil {
+		stopErr = joinStopErrors(stopErr, fmt.Errorf("topology connection closeTopologyClient: %w", err))
 	}
-	if err := proxy.ProxySetup.Close(); err != nil {
-		return fmt.Errorf("proxyHandlers.Close: %w", err)
+	if proxy.manager != nil && proxy.manager.Running() {
+		if err := proxy.manager.StopService(proxy.name); err != nil {
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("manager.StopService: %w", err))
+		}
 	}
 	releaseBlocker(proxy.blocker)
-	return nil
+	return stopErr
 }
 
 func (proxy *Proxy) Wait() {

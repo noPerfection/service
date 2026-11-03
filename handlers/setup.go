@@ -3,10 +3,8 @@ package handlers
 import (
 	"fmt"
 	"sort"
-	"time"
 
 	"github.com/noPerfection/log"
-	protocolClient "github.com/noPerfection/protocol/client"
 	protocolHandler "github.com/noPerfection/protocol/handler"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/mushroom"
@@ -73,7 +71,7 @@ func (setup *Setup) RouteCommands(category string) ([]string, error) {
 
 func (setup *Setup) Route(command string, handleFunc protocolHandler.HandleFunc, handlerCategory ...string) error {
 	if setup.started {
-		return fmt.Errorf("I cant route when its already started. Please stop the handler first or the best way to route before starting the handler")
+		return fmt.Errorf("setup is already started, can't register a route when its started.")
 	}
 	if len(handlerCategory) > 1 {
 		return fmt.Errorf("too many handler categories")
@@ -156,7 +154,6 @@ func (setup *Setup) Start(mushroomURL mushroom.TopologyURL) error {
 		startedHandlers = append(startedHandlers, handler)
 	}
 	setup.started = true
-	setup.routes = nil
 
 exitStartHandler:
 	if err == nil {
@@ -167,7 +164,7 @@ exitStartHandler:
 		return err
 	}
 	for _, handler := range startedHandlers {
-		if err := CloseViaControl(handler); err != nil {
+		if err := handler.Close(); err != nil {
 			return fmt.Errorf("%v: close started handlers: %w", err, err)
 		}
 	}
@@ -188,52 +185,12 @@ func (setup *Setup) Close() error {
 	}
 
 	for _, handler := range handlers {
-		if err := CloseViaControl(handler); err != nil {
+		if err := handler.Close(); err != nil {
 			return err
 		}
 	}
-	setup.routes = make(map[string]map[string]protocolHandler.HandleFunc)
+	setup.handlers = make(map[string]protocolHandler.Interface)
 	setup.started = false
 
 	return nil
-}
-
-// CloseViaControl shuts down a handler through its control endpoint.
-func CloseViaControl(handler protocolHandler.Interface) error {
-	controlClient, err := newHandlerControlClient(handler)
-	if err != nil {
-		return nil
-	}
-	defer controlClient.Close()
-
-	status, err := controlClient.HandlerStatus()
-	if err != nil {
-		return nil
-	}
-	if status == protocolHandler.SocketNil {
-		return nil
-	}
-
-	if err := controlClient.HandlerClose(); err != nil {
-		return fmt.Errorf("handler(endpoint: '%s').HandlerClose: %w", handler.Endpoint().Id, err)
-	}
-
-	return nil
-}
-
-func newHandlerControlClient(handler protocolHandler.Interface) (*protocolClient.Control, error) {
-	endpoint := handler.Endpoint()
-	if endpoint == (message.Endpoint{}) {
-		return nil, fmt.Errorf("handler endpoint is empty")
-	}
-
-	controlEndpoint := protocolHandler.NewInternalControlEndpoint(endpoint)
-	controlClient, err := protocolClient.NewControl(controlEndpoint.Id, controlEndpoint.Port)
-	if err != nil {
-		return nil, fmt.Errorf("client.NewControl('%s'): %w", controlEndpoint.Id, err)
-	}
-	controlClient.Timeout(time.Second)
-	controlClient.Attempt(1)
-
-	return controlClient, nil
 }

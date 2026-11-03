@@ -190,19 +190,27 @@ func (s *ServiceStatus) toMsg() *ServiceStatusMsg {
 	if len(s.inboundEdges) > 0 {
 		msg.InboundEdges = make(map[string]EdgeConnectionMsg)
 		for depURL, inboundEdge := range s.inboundEdges {
-			msg.InboundEdges[depURL] = EdgeConnectionMsg{
+			edge := EdgeConnectionMsg{
 				Status: inboundEdge.status.Get(),
 				DepURL: inboundEdge.depURL.String(),
 			}
+			if edge.Status == STATUS_ROUTE_SECURED {
+				edge.CacheHash = inboundEdge.cacheHash
+			}
+			msg.InboundEdges[depURL] = edge
 		}
 	}
 	if len(s.outboundEdges) > 0 {
 		msg.OutboundEdges = make(map[string]EdgeConnectionMsg)
 		for depURL, outboundEdge := range s.outboundEdges {
-			msg.OutboundEdges[depURL] = EdgeConnectionMsg{
+			edge := EdgeConnectionMsg{
 				Status: outboundEdge.status.Get(),
 				DepURL: outboundEdge.depURL.String(),
 			}
+			if edge.Status == STATUS_ROUTE_SECURED {
+				edge.CacheHash = outboundEdge.cacheHash
+			}
+			msg.OutboundEdges[depURL] = edge
 		}
 	}
 	if len(s.inbounds) > 0 {

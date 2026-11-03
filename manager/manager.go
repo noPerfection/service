@@ -13,7 +13,6 @@ import (
 	protocolClient "github.com/noPerfection/protocol/client"
 	protocolHandler "github.com/noPerfection/protocol/handler"
 	"github.com/noPerfection/protocol/message"
-	"github.com/noPerfection/service/handlers"
 	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/service/zap"
 	"github.com/noPerfection/topology"
@@ -44,10 +43,6 @@ const (
 
 	// SecureEdges secures topology edges after WhitelistCaller using the handshake HMAC secret.
 	SecureEdges = "secure-edges"
-
-	SecureEdgesProgressParam         = "progress"
-	SecureEdgesProgressManagerInDeps = "manager-in-deps"
-	SecureEdgesProgressDepsInDeps    = "deps-in-deps"
 
 	// ManagerPublicKeyParam is the service Parameters key under which the manager's
 	// CURVE public key is stored by allowServiceManager.
@@ -421,7 +416,7 @@ func (m *Manager) StopService(serviceURL string) error {
 		m.topology = nil
 	}
 	for _, control := range m.handlerControls {
-		if err := control.HandlerClose(); err != nil {
+		if err := control.HandlerStop(); err != nil {
 			return fmt.Errorf("handlerControl.HandlerClose: %w", err)
 		}
 		if err := control.Close(); err != nil {
@@ -436,20 +431,10 @@ func (m *Manager) StopService(serviceURL string) error {
 		(*m.blocker).Done()
 	}
 
-	return nil
-}
-
-// Close closes the manager, and service as well.
-func (m *Manager) Close() error {
-	if m == nil {
-		return fmt.Errorf("manager is nil")
-	}
-
-	if err := m.StopService(m.serviceURL.AsDereference().String()); err != nil {
-		return err
-	}
-	if err := handlers.CloseViaControl(m.Interface); err != nil {
-		return fmt.Errorf("manager handler close: %w", err)
+	if m.Interface != nil {
+		if err := m.Interface.Close(); err != nil {
+			return fmt.Errorf("manager handler close: %w", err)
+		}
 	}
 
 	return nil
@@ -530,60 +515,32 @@ func (m *Manager) onSecureEdges(req message.RequestInterface) message.ReplyInter
 		return req.Fail("topology is nil")
 	}
 
-	progress, _ := req.RouteParameters().StringValue(SecureEdgesProgressParam)
-	if progress == "" {
-		return req.Fail("progress is required")
+	inboundsRaw, err := req.RouteParameters().NestedValue("inbounds")
+	if err != nil {
+		return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('inbounds'): %v", err))
 	}
-
-	switch progress {
-	case SecureEdgesProgressManagerInDeps:
-		outboundsRaw, err := req.RouteParameters().NestedValue("outbounds")
-		if err != nil {
-			return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('outbounds'): %v", err))
-		}
-		outbounds := make(map[string]string)
-		if err := outboundsRaw.Interface(&outbounds); err != nil {
-			return req.Fail(fmt.Sprintf("outboundsRaw.Interface: %v", err))
-		}
-		for depRoute, depURL := range outbounds {
-			if depURL == "" {
-				return req.Fail(fmt.Sprintf("outbound %q has no dep", depRoute))
-			}
-			if err := m.allowOutboundManager(depURL); err != nil {
-				return req.Fail(fmt.Sprintf("allowOutboundManager(%q from %q): %v", depURL, depRoute, err))
-			}
-		}
-		return req.Ok(datatype.New())
-	case SecureEdgesProgressDepsInDeps:
-		inboundsRaw, err := req.RouteParameters().NestedValue("inbounds")
-		if err != nil {
-			return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('inbounds'): %v", err))
-		}
-		inbounds := make(map[string]string)
-		if err := inboundsRaw.Interface(&inbounds); err != nil {
-			return req.Fail(fmt.Sprintf("inboundsRaw.Interface: %v", err))
-		}
-		grouped := make(map[string]map[string]string)
-		for protectedRouteURL, inboundRouteURL := range inbounds {
-			inboundURL, err := asTopologyURL(inboundRouteURL, m.topology)
-			if err != nil {
-				return req.Fail(fmt.Sprintf("asTopologyURL(%q): %v", inboundRouteURL, err))
-			}
-			depURL := inboundURL.As(mushroom.SERVICE).AsDereference().String()
-			if grouped[depURL] == nil {
-				grouped[depURL] = make(map[string]string)
-			}
-			grouped[depURL][protectedRouteURL] = inboundRouteURL
-		}
-		for depURL, callerInbounds := range grouped {
-			if err := m.handshakeCallerInboundDep(depURL, callerInbounds); err != nil {
-				return req.Fail(fmt.Sprintf("handshakeCallerInboundDep(%q): %v", depURL, err))
-			}
-		}
-		return req.Ok(datatype.New())
-	default:
-		return req.Fail(fmt.Sprintf("unknown secure-edges progress %q", progress))
+	inbounds := make(map[string]string)
+	if err := inboundsRaw.Interface(&inbounds); err != nil {
+		return req.Fail(fmt.Sprintf("inboundsRaw.Interface: %v", err))
 	}
+	grouped := make(map[string]map[string]string)
+	for protectedRouteURL, inboundRouteURL := range inbounds {
+		inboundURL, err := asTopologyURL(inboundRouteURL, m.topology)
+		if err != nil {
+			return req.Fail(fmt.Sprintf("asTopologyURL(%q): %v", inboundRouteURL, err))
+		}
+		depURL := inboundURL.As(mushroom.SERVICE).AsDereference().String()
+		if grouped[depURL] == nil {
+			grouped[depURL] = make(map[string]string)
+		}
+		grouped[depURL][protectedRouteURL] = inboundRouteURL
+	}
+	for depURL, callerInbounds := range grouped {
+		if err := m.handshakeCallerInboundDep(depURL, callerInbounds); err != nil {
+			return req.Fail(fmt.Sprintf("handshakeCallerInboundDep(%q): %v", depURL, err))
+		}
+	}
+	return req.Ok(datatype.New())
 }
 
 func (m *Manager) allowOutboundManager(outboundRouteURL string) error {
@@ -926,91 +883,6 @@ func (m *Manager) setHandlerControls() error {
 	return nil
 }
 
-func (m *Manager) whitelistDepsInDeps(depURL string) error {
-	depFullURL, err := asTopologyURL(depURL, m.topology)
-	if err != nil {
-		return fmt.Errorf("asTopologyURL(%q): %w", depURL, err)
-	}
-
-	depServiceURL := depFullURL.As(mushroom.SERVICE)
-
-	m.mu.Lock()
-	secret := m.outboundHmacSecrets[depServiceURL.AsDereference().String()]
-	m.mu.Unlock()
-	if secret == "" {
-		return fmt.Errorf("dep %q has no self-in-deps handshake secret", depURL)
-	}
-
-	depServiceConfig, err := m.topology.Service(depServiceURL.AsDereference().String())
-	if err != nil {
-		return fmt.Errorf("topology.Service(%q): %w", depServiceURL.AsDereference().String(), err)
-	}
-
-	depManagerConfig, err := depServiceConfig.HandlerByCategory(config.ServiceManagerCategory)
-	if err != nil {
-		return fmt.Errorf("dep %q manager handler: %w", depServiceConfig.Name, err)
-	}
-	depManagerAsIndependent, ok := depManagerConfig.AsIndependentHandler()
-	if !ok {
-		return fmt.Errorf("dep %q manager handler is invalid", depServiceConfig.Name)
-	}
-
-	socket, err := protocolClient.New(
-		depManagerAsIndependent.Endpoint.Id,
-		depManagerAsIndependent.Endpoint.Port,
-		protocolClient.HandlerType(depManagerAsIndependent.Type),
-	)
-	if err != nil {
-		return fmt.Errorf("client.New: %w", err)
-	}
-	defer socket.Close()
-
-	node := &topology.Client{Socket: socket}
-	depManagerLink := depServiceURL.New(config.ServiceManagerCategory)
-	pubKey, err := getPublicKeyFromConfig(depManagerLink.String(), m.topology)
-	if err != nil {
-		return fmt.Errorf("getPublicKeyFromConfig(%q): %w", depManagerLink.String(), err)
-	}
-	node.Socket.Allow(pubKey)
-	node.Socket.Secure(m.curveSecretKey)
-	node.Timeout(handshakeRequestTimeout(depServiceConfig))
-	node.Attempt(1)
-
-	depInbounds := make(map[string]mushroom.TopologyURL)
-	// depInbounds, err := filterTopologyInbounds(m.topologyInbounds, depServiceURL, m.serviceURL, true)
-	// if err != nil {
-	// 	return fmt.Errorf("filterTopologyInbounds: %w", err)
-	// }
-
-	inbounds := make(map[string]string, len(depInbounds))
-	for route, inboundURL := range depInbounds {
-		inbounds[route] = inboundURL.String()
-	}
-	if len(inbounds) == 0 {
-		return nil
-	}
-
-	if err := node.Socket.Whitelist(message.Any, secret); err != nil {
-		return fmt.Errorf("socket.Whitelist(%q): %w", message.Any, err)
-	}
-
-	msg := message.Request{
-		Command: SecureEdges,
-		Parameters: datatype.New().
-			Set(SecureEdgesProgressParam, SecureEdgesProgressDepsInDeps).
-			Set("inbounds", inbounds),
-	}
-
-	reply, err := node.Request(&msg)
-	if err != nil {
-		return fmt.Errorf("socket.Request(%q): %w", SecureEdges, err)
-	}
-	if !reply.IsOK() {
-		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
-	}
-	return nil
-}
-
 // Start registers manager routes and connects handler controls for this service.
 func (m *Manager) Start() error {
 	if err := m.Interface.Route(IsServiceRunning, m.onIsServiceRunning); err != nil {
@@ -1061,7 +933,7 @@ func (m *Manager) Start() error {
 	zap.AuthDynamicAllow(handlerLink.String())
 
 	if err := m.Interface.Start(); err != nil {
-		return fmt.Errorf("handler.Start: %w", err)
+		return fmt.Errorf("this manager.Start: %w", err)
 	}
 	if err := m.NodeHandshake.start(); err != nil {
 		return fmt.Errorf("NodeHandshake.start: %w", err)

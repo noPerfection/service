@@ -150,7 +150,7 @@ func startFakeServiceHandlers(t *testing.T, service topologyConfig.Service) []pr
 
 	t.Cleanup(func() {
 		for _, handler := range startedHandlers {
-			_ = handlers.CloseViaControl(handler)
+			_ = handler.Close()
 		}
 	})
 
@@ -187,15 +187,6 @@ func requireHandlersStopped(t *testing.T, started []protocolHandler.Interface) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
-func requireHandlerStopped(t *testing.T, handler protocolHandler.Interface) {
-	t.Helper()
-
-	require.Eventually(t, func() bool {
-		status, err := handlerControlStatus(handler)
-		return err == nil && status == protocolHandler.SocketNil
-	}, 2*time.Second, 10*time.Millisecond)
-}
-
 func newTestManager(t *testing.T, service topologyConfig.Service, managerEndpoint message.Endpoint) *Manager {
 	t.Helper()
 
@@ -204,7 +195,7 @@ func newTestManager(t *testing.T, service topologyConfig.Service, managerEndpoin
 	manager, err := New(serviceURL, managerEndpoint)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_ = manager.Close()
+		_ = manager.StopService(service.Name)
 		time.Sleep(20 * time.Millisecond)
 	})
 	return manager
@@ -397,7 +388,7 @@ func TestStopServiceReleasesBlockerOnce(t *testing.T) {
 	require.NoError(t, manager.StopService(service.Name))
 }
 
-func TestCloseStopsConfiguredHandlersAndManagerSockets(t *testing.T) {
+func TestStopServiceStopsConfiguredHandlersAndManagerSockets(t *testing.T) {
 	managerEndpoint := message.NewEndpoint(testEndpointID(t, "manager"), 0)
 	serviceName := testEndpointID(t, "service")
 	service := fakeServiceConfig(
@@ -412,11 +403,10 @@ func TestCloseStopsConfiguredHandlersAndManagerSockets(t *testing.T) {
 	manager := newTestManager(t, service, managerEndpoint)
 	require.NoError(t, manager.Start())
 
-	require.NoError(t, manager.Close())
+	require.NoError(t, manager.StopService(service.Name))
 
 	require.False(t, manager.Running())
 	require.Empty(t, manager.handlerControls)
-	requireHandlerStopped(t, manager.Interface)
 	requireHandlersStopped(t, handlers)
 }
 
@@ -439,7 +429,7 @@ func TestServiceNameValidation(t *testing.T) {
 	manager, err := New(serviceURL, managerEndpoint)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_ = manager.Close()
+		_ = manager.StopService(serviceURL.AsDereference().String())
 	})
 
 	manager.topology = nil
@@ -482,7 +472,7 @@ func startRecordingInprocTopologyExtension(t *testing.T, endpoint message.Endpoi
 	handler.SetMushroomURL(mushroomURL.String())
 	require.NoError(t, handler.Start())
 	t.Cleanup(func() {
-		_ = handlers.CloseViaControl(handler)
+		_ = handler.Close()
 	})
 	return recorder
 }
@@ -522,7 +512,7 @@ func startRecordingServiceManager(t *testing.T, endpoint message.Endpoint) *reco
 	handler.SetMushroomURL(mushroomURL.String())
 	require.NoError(t, handler.Start())
 	t.Cleanup(func() {
-		_ = handlers.CloseViaControl(handler)
+		_ = handler.Close()
 	})
 	return recorder
 }

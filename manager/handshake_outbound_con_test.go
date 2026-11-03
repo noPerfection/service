@@ -274,7 +274,7 @@ func TestSecureOutboundConsRestoresUnset(t *testing.T) {
 		outboundCons: map[string]*OutboundConnection{"route": outboundCon},
 	}, map[string]EdgeConnectionMsg{
 		"route": {Status: STATUS_MANAGER_SECURED, CacheHash: "computed"},
-	})
+	}, nil)
 	if managerCon.status.tick != before {
 		t.Fatal("manager connection was ticked")
 	}

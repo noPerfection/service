@@ -12,9 +12,10 @@ import (
 )
 
 type testRouteInboundsHost struct {
-	tp           *topology.Client
-	serviceURL   mushroom.TopologyURL
-	serviceDeref string
+	tp                *topology.Client
+	serviceURL        mushroom.TopologyURL
+	serviceDeref      string
+	outboundPublicKey string
 }
 
 func (h *testRouteInboundsHost) routeInboundsTopology() *topology.Client {
@@ -50,7 +51,7 @@ func (h *testRouteInboundsHost) requireHandlerWhitelist(string, string, string, 
 	return nil
 }
 func (h *testRouteInboundsHost) requireHandlerSecureOutbound(string, time.Duration) (string, error) {
-	return "", nil
+	return h.outboundPublicKey, nil
 }
 func (h *testRouteInboundsHost) registerHandlerOutbounds(string, message.Endpoint, string, string, string, string, string, time.Duration) error {
 	return nil

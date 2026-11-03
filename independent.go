@@ -406,7 +406,7 @@ func (independent *Independent) Start() error {
 		goto errOccurred
 	}
 	if err = independent.Setup.Start(independent.mushroomURL); err != nil {
-		err = fmt.Errorf("handlers.Start: %w", err)
+		err = fmt.Errorf("Setup.Start: %w", err)
 		goto errOccurred
 	}
 
@@ -1584,24 +1584,31 @@ func (independent *Independent) stopIpcServices() error {
 
 func (independent *Independent) Stop() error {
 	if independent.manager != nil && !independent.manager.Running() {
+		fmt.Printf("Manager is not running so skip\n\n")
 		return nil
 	}
+	fmt.Printf("Manager is running :)\n\n")
 
 	var stopErr error
 	if err := independent.stopIpcServices(); err != nil {
-		stopErr = joinStopErrors(stopErr, err)
+		stopErr = joinStopErrors(stopErr, fmt.Errorf("stopIpcServices: %w", err))
 	}
 	if independent.topologyHandler != nil {
 		if err := independent.topologyHandler.StopAllSpawnedProcesses(); err != nil {
-			stopErr = joinStopErrors(stopErr, err)
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("topologyHandler.StopAllSpawnedProcesses: %w", err))
 		}
 	}
 	if independent.topologyClient != nil {
 		_ = independent.topologyClient.Close()
 		independent.topologyClient = nil
 	}
-	if err := independent.manager.StopService(independent.dereference()); err != nil {
-		stopErr = joinStopErrors(stopErr, err)
+	if independent.manager != nil {
+		if err := independent.manager.StopService(independent.dereference()); err != nil {
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("manager.StopService: %w", err))
+		}
+	}
+	if err := independent.Setup.Close(); err != nil {
+		stopErr = joinStopErrors(stopErr, fmt.Errorf("Setup.Close: %w", err))
 	}
 	return stopErr
 }

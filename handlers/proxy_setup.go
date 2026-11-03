@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	ProxyHandlersCategory           = "_proxy_manager_noperf"
+	ProxyHandlersCategory           = "_proxy_setup"
 	SetProxyHandlerCommand          = "set-proxy-handler-command"
 	IsProxyHandlerExistCommand      = "is-proxy-handler-exist-command"
 	IsProxyHandlerRunningCommand    = "is-proxy-handler-running-command"
@@ -25,6 +25,7 @@ const (
 	StopProxyHandlerCommand         = "stop-proxy-handler-command"
 	StartProxyHandlersCommand       = "start-proxy-handlers-command"
 	StopProxyHandlersCommand        = "stop-proxy-handlers-command"
+	CloseProxyHandlersCommand       = "close-proxy-handlers-command"
 	RemoveProxyHandlerCommand       = "remove-proxy-handler-command"
 	CommandsCommand                 = "commands-command"
 	RequireSecureHandlerCommand     = "require-secure-handler-command"
@@ -43,7 +44,7 @@ type ProxyRequest struct {
 	message.Request
 	proxifiedHandler string
 	outboundURL      string
-	manager          *ProxySetup
+	handlersSetup    *ProxySetup
 }
 type ProxyReply struct {
 	message.Reply
@@ -185,6 +186,9 @@ type ProxySetup struct {
 	routes      map[string]ProxyHandleFunc
 	logger      *log.Logger
 	running     bool
+
+	outboundRequestTimeout time.Duration
+	outboundRequestAttempt uint8
 }
 
 var _ message.ReplyInterface = (*ProxyReply)(nil)
@@ -193,8 +197,26 @@ var _ message.Packer = (*ProxySetup)(nil)
 
 // Proxy's Request functions
 func (request *ProxyRequest) Forward() (ProxyReply, error) {
-	proxified := request.manager.handlers[Category(request.proxifiedHandler)]
+	if request.outboundURL == "" {
+		proxifiedHandler, outboundURL, err := request.handlersSetup.defaultOutbound()
+		if err != nil {
+			return ProxyReply{}, err
+		}
+		request.proxifiedHandler = proxifiedHandler
+		request.outboundURL = outboundURL
+	}
+
+	proxified := request.handlersSetup.handlers[Category(request.proxifiedHandler)]
+	if proxified == nil {
+		return ProxyReply{}, fmt.Errorf("handler of %s category is not found", request.proxifiedHandler)
+	}
 	client := proxified.outboundClients[request.outboundURL]
+	if client == nil && len(proxified.proxyConfig.Outbounds) == 0 {
+		_, _, err := request.handlersSetup.defaultOutbound()
+		if err != nil {
+			return ProxyReply{}, err
+		}
+	}
 
 	switch c := client.(type) {
 	case protocolClient.RequestInterface:
@@ -263,16 +285,16 @@ func (reply ProxyReply) IsProxyOk() bool {
 	return false
 }
 
-// NewProxyHandlers creates an empty proxy handler manager.
+// NewProxyHandlers creates an empty proxy handlers setup.
 func NewProxyHandlers(serviceName string) *ProxySetup {
 	if strings.HasPrefix(serviceName, "tmp") {
 		panic("serviceName can not start with tmp, since it will turn handler into ipc protocol please change it")
 	}
-	manager := protocolHandler.NewPair()
-	manager.SetEndpoint(message.NewEndpoint(serviceName+ProxyHandlersCategory, 0))
+	handlersSetup := protocolHandler.NewPair()
+	handlersSetup.SetEndpoint(message.NewEndpoint(serviceName+ProxyHandlersCategory, 0))
 
 	return &ProxySetup{
-		Interface:   manager,
+		Interface:   handlersSetup,
 		serviceName: serviceName,
 		handlers:    make(map[Category]*ProxifiedHandler),
 		routes:      make(map[string]ProxyHandleFunc),
@@ -282,20 +304,20 @@ func NewProxyHandlers(serviceName string) *ProxySetup {
 /*
 This is overwriting any handler's routes to go through the proxy.
 */
-func (manager *ProxySetup) handleFunc(request message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) handleFunc(request message.RequestInterface) message.ReplyInterface {
 	proxyRequest, ok := request.(*ProxyRequest)
 	if !ok {
 		return request.Fail("proxy request has unexpected type")
 	}
 
-	proxified, allowed := manager.proxifiedForCommand(request.CommandName())
+	proxified, allowed := setup.proxifiedForCommand(request.CommandName())
 	if !allowed {
 		return request.Fail("unavailable-route")
 	}
 
 	var handleFunc ProxyHandleFunc
 	if proxified != nil {
-		if err := manager.applyConfiguredForward(proxified, proxyRequest); err != nil {
+		if err := setup.applyConfiguredForward(proxified, proxyRequest); err != nil {
 			return request.Fail(err.Error())
 		}
 		handleFunc = proxified.routes[request.CommandName()]
@@ -304,10 +326,10 @@ func (manager *ProxySetup) handleFunc(request message.RequestInterface) message.
 		}
 	}
 	if handleFunc == nil {
-		handleFunc = manager.routes[request.CommandName()]
+		handleFunc = setup.routes[request.CommandName()]
 	}
 	if handleFunc == nil && request.CommandName() != message.Any {
-		handleFunc = manager.routes[message.Any]
+		handleFunc = setup.routes[message.Any]
 	}
 	if handleFunc == nil {
 		return request.Fail("can not find the proxy handler")
@@ -317,7 +339,7 @@ func (manager *ProxySetup) handleFunc(request message.RequestInterface) message.
 	return &reply
 }
 
-func (manager *ProxySetup) applyConfiguredForward(proxified *ProxifiedHandler, request *ProxyRequest) error {
+func (setup *ProxySetup) applyConfiguredForward(proxified *ProxifiedHandler, request *ProxyRequest) error {
 	if proxified == nil || proxified.proxyConfig.Category == "" {
 		return nil
 	}
@@ -347,9 +369,9 @@ func (proxified *ProxifiedHandler) resolveConfiguredForward(forwardURL string) (
 	return "", "", fmt.Errorf("outbound %q not found", forwardURL)
 }
 
-func (manager *ProxySetup) proxifiedForCommand(command string) (*ProxifiedHandler, bool) {
+func (setup *ProxySetup) proxifiedForCommand(command string) (*ProxifiedHandler, bool) {
 	hasDeniedProxy := false
-	for _, proxified := range manager.handlers {
+	for _, proxified := range setup.handlers {
 		if proxified.proxyConfig.Category == "" {
 			continue
 		}
@@ -377,10 +399,47 @@ func proxyConfigAllowsCommand(proxyConfig topologyConfig.ProxyHandler, command s
 	return false
 }
 
+// SetOutboundRequestOptions configures timeout and retry count for outbound forward
+// clients (SyncReplier, Replier, etc.). Zero timeout or attempt leaves that setting
+// at the protocol client default.
+func (setup *ProxySetup) SetOutboundRequestOptions(timeout time.Duration, attempt uint8) {
+	setup.outboundRequestTimeout = timeout
+	setup.outboundRequestAttempt = attempt
+}
+
+// ProxifiedHandlerPublicKey returns the CURVE public key the proxified handler uses when
+// dialing outbound targets (set when outbounds are registered).
+func (setup *ProxySetup) ProxifiedHandlerPublicKey(category Category) (string, error) {
+	proxified := setup.handlers[category]
+	if proxified == nil || proxified.handler == nil {
+		return "", fmt.Errorf("handler of %s category is not found", category)
+	}
+	if proxified.handlerPublicKey == "" {
+		return "", fmt.Errorf("handler of %s category has no outbound route public key yet", category)
+	}
+	return proxified.handlerPublicKey, nil
+}
+
+func (setup *ProxySetup) configureOutboundRequest(client outboundClient) {
+	if setup.outboundRequestTimeout <= 0 && setup.outboundRequestAttempt == 0 {
+		return
+	}
+	options, ok := client.(outboundReceiveOptions)
+	if !ok {
+		return
+	}
+	if setup.outboundRequestTimeout > 0 {
+		options.Timeout(setup.outboundRequestTimeout)
+	}
+	if setup.outboundRequestAttempt > 0 {
+		options.Attempt(setup.outboundRequestAttempt)
+	}
+}
+
 // Route the request. Optionally define the handler type.
 // Adds a new proxified handler if it doesn't exist
-func (manager *ProxySetup) Route(command string, handleFunc ProxyHandleFunc, handlerCategory ...string) error {
-	if manager.running {
+func (setup *ProxySetup) Route(command string, handleFunc ProxyHandleFunc, handlerCategory ...string) error {
+	if setup.running {
 		return fmt.Errorf("I cant route when its already started. Please stop the handler first or the best way to route before starting the handler")
 	}
 	if len(handlerCategory) > 1 {
@@ -390,15 +449,15 @@ func (manager *ProxySetup) Route(command string, handleFunc ProxyHandleFunc, han
 		return fmt.Errorf("proxy handle function is required when command is '%s'", command)
 	}
 	if len(handlerCategory) == 0 || handlerCategory[0] == "" {
-		if manager.routes == nil {
-			manager.routes = make(map[string]ProxyHandleFunc)
+		if setup.routes == nil {
+			setup.routes = make(map[string]ProxyHandleFunc)
 		}
-		manager.routes[command] = handleFunc
+		setup.routes[command] = handleFunc
 		return nil
 	}
 
 	category := Category(handlerCategory[0])
-	proxified := manager.handlers[category]
+	proxified := setup.handlers[category]
 	if proxified == nil {
 		proxified = &ProxifiedHandler{
 			routes: make(map[string]ProxyHandleFunc),
@@ -406,24 +465,24 @@ func (manager *ProxySetup) Route(command string, handleFunc ProxyHandleFunc, han
 		p, s, _ := message.GenerateCurveKey()
 		proxified.handlerSecret = s
 		proxified.handlerPublicKey = p
-		manager.handlers[category] = proxified
+		setup.handlers[category] = proxified
 	}
 	proxified.routes[command] = handleFunc
 
 	return nil
 }
 
-// SetLogger sets the optional logger for this manager and all registered handlers.
-func (manager *ProxySetup) SetLogger(logger *log.Logger) error {
-	manager.logger = logger
+// SetLogger sets the optional logger for this handlers setup and all registered handlers.
+func (setup *ProxySetup) SetLogger(logger *log.Logger) error {
+	setup.logger = logger
 
-	if manager.Interface != nil {
-		if err := manager.Interface.SetLogger(logger); err != nil {
-			return fmt.Errorf("proxy manager SetLogger: %w", err)
+	if setup.Interface != nil {
+		if err := setup.Interface.SetLogger(logger); err != nil {
+			return fmt.Errorf("proxy handlers setup SetLogger: %w", err)
 		}
 	}
 
-	for category, proxified := range manager.handlers {
+	for category, proxified := range setup.handlers {
 		if proxified.handler == nil {
 			continue
 		}
@@ -435,81 +494,84 @@ func (manager *ProxySetup) SetLogger(logger *log.Logger) error {
 	return nil
 }
 
-func (s *ProxySetup) GetHandlersAmount() int {
-	return len(s.handlers)
+func (setup *ProxySetup) GetHandlersAmount() int {
+	return len(setup.handlers)
 }
 
 // Start starts proxy handlers when any are registered.
-func (manager *ProxySetup) Start(serviceLink string) error {
-	if manager.Interface == nil {
-		return fmt.Errorf("proxy manager interface is nil, please create this manager using NewProxyHandlers(serviceName)")
+func (setup *ProxySetup) Start(serviceLink string) error {
+	if setup.Interface == nil {
+		return fmt.Errorf("proxy handlers setup interface is nil, please create this handlers setup using NewProxyHandlers(serviceName)")
 	}
-	if manager.running {
-		return fmt.Errorf("proxy manager is already started")
+	if setup.running {
+		return fmt.Errorf("proxy handlers setup is already started")
 	}
-	manager.serviceLink = serviceLink
-	if err := manager.Interface.Route(SetProxyHandlerCommand, manager.onSetProxyHandler); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", SetProxyHandlerCommand, err)
+	setup.serviceLink = serviceLink
+	if err := setup.Interface.Route(SetProxyHandlerCommand, setup.onSetProxyHandler); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", SetProxyHandlerCommand, err)
 	}
-	if err := manager.Interface.Route(IsProxyHandlerExistCommand, manager.onIsProxyHandlerExist); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", IsProxyHandlerExistCommand, err)
+	if err := setup.Interface.Route(IsProxyHandlerExistCommand, setup.onIsProxyHandlerExist); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", IsProxyHandlerExistCommand, err)
 	}
-	if err := manager.Interface.Route(IsProxyHandlerRunningCommand, manager.onIsProxyHandlerRunning); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", IsProxyHandlerRunningCommand, err)
+	if err := setup.Interface.Route(IsProxyHandlerRunningCommand, setup.onIsProxyHandlerRunning); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", IsProxyHandlerRunningCommand, err)
 	}
-	if err := manager.Interface.Route(StartProxyHandlerCommand, manager.onStartProxyHandler); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", StartProxyHandlerCommand, err)
+	if err := setup.Interface.Route(StartProxyHandlerCommand, setup.onStartProxyHandler); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", StartProxyHandlerCommand, err)
 	}
-	if err := manager.Interface.Route(StopProxyHandlerCommand, manager.onStopProxyHandler); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", StopProxyHandlerCommand, err)
+	if err := setup.Interface.Route(StopProxyHandlerCommand, setup.onStopProxyHandler); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", StopProxyHandlerCommand, err)
 	}
-	if err := manager.Interface.Route(StartProxyHandlersCommand, manager.onStartProxyHandlers); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", StartProxyHandlersCommand, err)
+	if err := setup.Interface.Route(StartProxyHandlersCommand, setup.onStartProxyHandlers); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", StartProxyHandlersCommand, err)
 	}
-	if err := manager.Interface.Route(StopProxyHandlersCommand, manager.onStopProxyHandlers); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", StopProxyHandlersCommand, err)
+	if err := setup.Interface.Route(StopProxyHandlersCommand, setup.onStopProxyHandlers); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", StopProxyHandlersCommand, err)
 	}
-	if err := manager.Interface.Route(RemoveProxyHandlerCommand, manager.onRemoveProxyHandler); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", RemoveProxyHandlerCommand, err)
+	if err := setup.Interface.Route(CloseProxyHandlersCommand, setup.onCloseProxyHandlers); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", CloseProxyHandlersCommand, err)
 	}
-	if err := manager.Interface.Route(CommandsCommand, manager.onCommands); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", CommandsCommand, err)
+	if err := setup.Interface.Route(RemoveProxyHandlerCommand, setup.onRemoveProxyHandler); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", RemoveProxyHandlerCommand, err)
 	}
-	if err := manager.Interface.Route(RequireSecureHandlerCommand, manager.onRequireSecureHandler); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", RequireSecureHandlerCommand, err)
+	if err := setup.Interface.Route(CommandsCommand, setup.onCommands); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", CommandsCommand, err)
+	}
+	if err := setup.Interface.Route(RequireSecureHandlerCommand, setup.onRequireSecureHandler); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", RequireSecureHandlerCommand, err)
 	}
 
-	if err := manager.Interface.Route(RequireInboundWhitelistCommand, manager.onRequireInboundWhitelist); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", RequireInboundWhitelistCommand, err)
+	if err := setup.Interface.Route(RequireInboundWhitelistCommand, setup.onRequireInboundWhitelist); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", RequireInboundWhitelistCommand, err)
 	}
-	if err := manager.Interface.Route(RegisterHandlerOutboundsCommand, manager.onRegisterHandlerOutbounds); err != nil {
-		return fmt.Errorf("proxy manager Route('%s'): %w", RegisterHandlerOutboundsCommand, err)
+	if err := setup.Interface.Route(RegisterHandlerOutboundsCommand, setup.onRegisterHandlerOutbounds); err != nil {
+		return fmt.Errorf("proxy handlers setup Route('%s'): %w", RegisterHandlerOutboundsCommand, err)
 	}
 	mushroomURL, err := mushroom.As(serviceLink, ProxyHandlersCategory)
 	if err != nil {
 		return fmt.Errorf("handlers.AsHandlerLink('%s'): %w", ProxyHandlersCategory, err)
 	}
-	manager.Interface.SetMushroomURL(mushroomURL.String())
-	if err := manager.Interface.Start(); err != nil {
-		return fmt.Errorf("proxy manager Start: %w", err)
+	setup.Interface.SetMushroomURL(mushroomURL.String())
+	if err := setup.Interface.Start(); err != nil {
+		return fmt.Errorf("proxy handlers setup Start: %w", err)
 	}
 
-	manager.running = true
+	setup.running = true
 	return nil
 }
 
 // Close closes all registered handlers.
-func (manager *ProxySetup) Close() error {
-	if manager.Interface == nil {
-		return fmt.Errorf("proxy manager interface is nil, please create this manager using NewProxyHandlers(serviceName)")
+func (setup *ProxySetup) Close() error {
+	if setup.Interface == nil {
+		return fmt.Errorf("proxy handlers setup interface is nil, please create this handlers setup using NewProxyHandlers(serviceName)")
 	}
 
-	for _, proxified := range manager.handlers {
+	for _, proxified := range setup.handlers {
 		if proxified == nil {
 			continue
 		}
 		if proxified.running {
-			if err := manager.stopProxyHandler(proxified); err != nil {
+			if err := setup.stopProxyHandler(proxified); err != nil {
 				return err
 			}
 			continue
@@ -519,28 +581,28 @@ func (manager *ProxySetup) Close() error {
 		}
 		proxified.outboundClients = nil
 		if proxified.handler != nil {
-			if err := CloseViaControl(proxified.handler); err != nil {
+			if err := proxified.handler.Close(); err != nil {
 				return err
 			}
 		}
 	}
 
-	if err := CloseViaControl(manager.Interface); err != nil {
-		return err
+	if err := setup.Interface.Close(); err != nil {
+		return fmt.Errorf("proxy setup Close: %w", err)
 	}
-	manager.running = false
+	setup.running = false
 
 	return nil
 }
 
 // Requires 'category' (string) parameter, returns 'commands' ([]string).
-func (manager *ProxySetup) onCommands(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onCommands(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
 
-	proxified := manager.handlers[Category(category)]
+	proxified := setup.handlers[Category(category)]
 	if proxified == nil {
 		return req.Fail(fmt.Sprintf("handler of %s category is not found", category))
 	}
@@ -553,40 +615,45 @@ func (manager *ProxySetup) onCommands(req message.RequestInterface) message.Repl
 	return req.Ok(datatype.New().Set("commands", commands))
 }
 
-func (manager *ProxySetup) proxifiedHandlerControl(category Category) (*protocolClient.Control, error) {
-	proxified := manager.handlers[category]
+func (setup *ProxySetup) proxifiedHandlerControl(category Category) (*protocolClient.Control, error) {
+	proxified := setup.handlers[category]
 	if proxified == nil || proxified.handler == nil {
 		return nil, fmt.Errorf("handler of %s category is not found", category)
 	}
 	return newHandlerControlClient(proxified.handler)
 }
 
-func (manager *ProxySetup) onRequireSecureHandler(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onRequireSecureHandler(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
 
-	controlClient, err := manager.proxifiedHandlerControl(Category(category))
-	if err != nil {
-		return req.Fail(err.Error())
-	}
-	defer controlClient.Close()
-
-	controlClient.Attempt(2)
-	if timeoutRaw, err := req.RouteParameters().Uint64Value("timeout"); err == nil && timeoutRaw > 0 {
-		controlClient.Timeout(time.Duration(timeoutRaw))
+	proxified := setup.handlers[Category(category)]
+	if proxified == nil || proxified.handler == nil {
+		return req.Fail(fmt.Sprintf("handler of %s category is not found", category))
 	}
 
-	pubKey, err := controlClient.RequireSecure()
-	if err != nil {
-		return req.Fail(fmt.Sprintf("control.RequireSecure(%q): %v", category, err))
+	if proxified.handler.IsSecure() {
+		pubKey := proxified.handlerPublicKey
+		return req.Ok(datatype.New().Set("public-key", pubKey))
 	}
 
+	if proxified.running {
+		if err := setup.stopProxyHandler(proxified); err != nil {
+			return req.Fail(fmt.Sprintf("stop proxy handler(%s): %v", category, err))
+		}
+	}
+	proxified.handler.Secure(proxified.handlerSecret)
+	if err := setup.startProxyHandler(proxified); err != nil {
+		return req.Fail(fmt.Sprintf("start proxy handler(%s): %v", category, err))
+	}
+
+	pubKey := proxified.handlerPublicKey
 	return req.Ok(datatype.New().Set("public-key", pubKey))
 }
 
-func (manager *ProxySetup) onRequireInboundWhitelist(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onRequireInboundWhitelist(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
@@ -596,7 +663,7 @@ func (manager *ProxySetup) onRequireInboundWhitelist(req message.RequestInterfac
 		return req.Fail("command is required")
 	}
 
-	controlClient, err := manager.proxifiedHandlerControl(Category(category))
+	controlClient, err := setup.proxifiedHandlerControl(Category(category))
 	if err != nil {
 		return req.Fail(err.Error())
 	}
@@ -614,7 +681,7 @@ func (manager *ProxySetup) onRequireInboundWhitelist(req message.RequestInterfac
 	return req.Ok(datatype.New())
 }
 
-func (manager *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface) message.ReplyInterface {
 	inboundURLStr, err := req.RouteParameters().StringValue("inbound-url")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('inbound-url'): %v", err))
@@ -651,19 +718,19 @@ func (manager *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterfa
 	if err != nil {
 		return req.Fail(fmt.Sprintf("mushroom.Parse(%q): %v", outboundUrlStr, err))
 	}
-	outboundServiceConfig, err := manager.resolveOutboundService(outboundURL)
+	outboundServiceConfig, err := setup.resolveOutboundService(outboundURL)
 	if err != nil {
 		return req.Fail(err.Error())
 	}
 	category := Category(inboundURL.HandlerCategory())
 
-	proxified := manager.handlers[category]
+	proxified := setup.handlers[category]
 	if proxified == nil || proxified.handler == nil {
 		return req.Fail(fmt.Sprintf("handler of %s category is not found", category))
 	}
 
 	//---
-	controlClient, err := manager.proxifiedHandlerControl(Category(category))
+	controlClient, err := setup.proxifiedHandlerControl(Category(category))
 	if err != nil {
 		return req.Fail(err.Error())
 	}
@@ -679,7 +746,7 @@ func (manager *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterfa
 			proxified.handlerPublicKey = p
 			proxified.handlerSecret = s
 		}
-		if err := manager.ensureProxifiedOutboundClient(proxified, outboundURL, publicKey, secret); err != nil {
+		if err := setup.ensureProxifiedOutboundClient(proxified, outboundURL, publicKey, secret); err != nil {
 			return req.Fail(fmt.Sprintf("ensureProxifiedOutboundClient(%q): %v", outboundURL, err))
 		}
 		routePublicKey = proxified.handlerPublicKey
@@ -687,7 +754,7 @@ func (manager *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterfa
 		proxified.proxyConfig.SetOutbound(outboundURL.String())
 
 	case topologyConfig.ExtensionType:
-		controlClient, err := manager.proxifiedHandlerControl(Category(category))
+		controlClient, err := setup.proxifiedHandlerControl(Category(category))
 		if err != nil {
 			return req.Fail(err.Error())
 		}
@@ -711,26 +778,26 @@ func (manager *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterfa
 }
 
 // Requires 'category' (string) parameter, returns 'exists' (boolean)
-func (manager *ProxySetup) onIsProxyHandlerExist(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onIsProxyHandlerExist(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
 
-	proxified := manager.handlers[Category(category)]
+	proxified := setup.handlers[Category(category)]
 	exists := proxified != nil && proxified.handler != nil
 
 	return req.Ok(datatype.New().Set("exists", exists))
 }
 
 // Requires 'category' (string) parameter, returns 'running' (boolean)
-func (manager *ProxySetup) onIsProxyHandlerRunning(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onIsProxyHandlerRunning(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
 
-	proxified := manager.handlers[Category(category)]
+	proxified := setup.handlers[Category(category)]
 	if proxified == nil || proxified.handler == nil {
 		return req.Fail(fmt.Sprintf("No proxified handler was set, please call %s command to set it first", SetProxyHandlerCommand))
 	}
@@ -739,26 +806,26 @@ func (manager *ProxySetup) onIsProxyHandlerRunning(req message.RequestInterface)
 }
 
 // Requires 'category' (string) parameter, returns empty reply on success
-func (manager *ProxySetup) onStartProxyHandler(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onStartProxyHandler(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
 
-	proxified := manager.handlers[Category(category)]
-	if err := manager.startProxyHandler(proxified); err != nil {
+	proxified := setup.handlers[Category(category)]
+	if err := setup.startProxyHandler(proxified); err != nil {
 		return req.Fail(err.Error())
 	}
 
 	return req.Ok(datatype.New())
 }
 
-func (manager *ProxySetup) onStartProxyHandlers(req message.RequestInterface) message.ReplyInterface {
-	for category, proxified := range manager.handlers {
+func (setup *ProxySetup) onStartProxyHandlers(req message.RequestInterface) message.ReplyInterface {
+	for category, proxified := range setup.handlers {
 		if proxified == nil || proxified.handler == nil || proxified.running {
 			continue
 		}
-		if err := manager.startProxyHandler(proxified); err != nil {
+		if err := setup.startProxyHandler(proxified); err != nil {
 			return req.Fail(fmt.Sprintf("start proxy handler(%s): %v", category, err))
 		}
 	}
@@ -767,26 +834,26 @@ func (manager *ProxySetup) onStartProxyHandlers(req message.RequestInterface) me
 }
 
 // Requires 'category' (string) parameter, returns empty reply on success
-func (manager *ProxySetup) onStopProxyHandler(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onStopProxyHandler(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
 
-	proxified := manager.handlers[Category(category)]
-	if err := manager.stopProxyHandler(proxified); err != nil {
+	proxified := setup.handlers[Category(category)]
+	if err := setup.stopProxyHandler(proxified); err != nil {
 		return req.Fail(err.Error())
 	}
 
 	return req.Ok(datatype.New())
 }
 
-func (manager *ProxySetup) onStopProxyHandlers(req message.RequestInterface) message.ReplyInterface {
-	for category, proxified := range manager.handlers {
+func (setup *ProxySetup) onStopProxyHandlers(req message.RequestInterface) message.ReplyInterface {
+	for category, proxified := range setup.handlers {
 		if proxified == nil || !proxified.running {
 			continue
 		}
-		if err := manager.stopProxyHandler(proxified); err != nil {
+		if err := setup.stopProxyHandler(proxified); err != nil {
 			return req.Fail(fmt.Sprintf("stop proxy handler(%s): %v", category, err))
 		}
 	}
@@ -794,7 +861,14 @@ func (manager *ProxySetup) onStopProxyHandlers(req message.RequestInterface) mes
 	return req.Ok(datatype.New())
 }
 
-func (manager *ProxySetup) startProxyHandler(proxified *ProxifiedHandler) error {
+func (setup *ProxySetup) onCloseProxyHandlers(req message.RequestInterface) message.ReplyInterface {
+	go func() {
+		_ = setup.Close()
+	}()
+	return req.Ok(datatype.New())
+}
+
+func (setup *ProxySetup) startProxyHandler(proxified *ProxifiedHandler) error {
 	if proxified == nil || proxified.handler == nil {
 		return fmt.Errorf("No proxified handler was set, please call %s command to set it first", SetProxyHandlerCommand)
 	}
@@ -802,7 +876,7 @@ func (manager *ProxySetup) startProxyHandler(proxified *ProxifiedHandler) error 
 		return fmt.Errorf("proxified handler is already running")
 	}
 	if len(proxified.outboundClients) == 0 {
-		outboundClients, err := manager.newOutboundClients(proxified.proxyConfig)
+		outboundClients, err := setup.newOutboundClients(proxified.proxyConfig)
 		if err != nil {
 			return fmt.Errorf("new outbound clients: %v", err)
 		}
@@ -832,14 +906,14 @@ func (manager *ProxySetup) startProxyHandler(proxified *ProxifiedHandler) error 
 	return nil
 }
 
-func (manager *ProxySetup) stopProxyHandler(proxified *ProxifiedHandler) error {
+func (setup *ProxySetup) stopProxyHandler(proxified *ProxifiedHandler) error {
 	if proxified == nil || proxified.handler == nil {
 		return fmt.Errorf("No proxified handler was set, please call %s command to set it first", SetProxyHandlerCommand)
 	}
 	if !proxified.running {
 		return fmt.Errorf("proxified handler is not running")
 	}
-	if err := CloseViaControl(proxified.handler); err != nil {
+	if err := proxified.handler.Close(); err != nil {
 		return fmt.Errorf("proxified handler Close: %v", err)
 	}
 	if err := closeOutboundClients(proxified.outboundClients); err != nil {
@@ -852,13 +926,13 @@ func (manager *ProxySetup) stopProxyHandler(proxified *ProxifiedHandler) error {
 }
 
 // Requires 'category' (string) parameter, returns empty reply on success
-func (manager *ProxySetup) onRemoveProxyHandler(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onRemoveProxyHandler(req message.RequestInterface) message.ReplyInterface {
 	category, err := req.RouteParameters().StringValue("category")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
 
-	proxified := manager.handlers[Category(category)]
+	proxified := setup.handlers[Category(category)]
 	if proxified == nil || proxified.proxyConfig.Category == "" {
 		return req.Fail(fmt.Sprintf("No proxified handler was set, please call %s command to set it first", SetProxyHandlerCommand))
 	}
@@ -877,7 +951,7 @@ func (manager *ProxySetup) onRemoveProxyHandler(req message.RequestInterface) me
 }
 
 // Requires 'config' (noPerfection/topology/config.ProxyHandler) parameter, returns empty reply on success
-func (manager *ProxySetup) onSetProxyHandler(req message.RequestInterface) message.ReplyInterface {
+func (setup *ProxySetup) onSetProxyHandler(req message.RequestInterface) message.ReplyInterface {
 	rawConfig, err := req.RouteParameters().NestedValue("config")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('config'): %v", err))
@@ -892,16 +966,18 @@ func (manager *ProxySetup) onSetProxyHandler(req message.RequestInterface) messa
 	}
 
 	category := Category(proxyConfig.Category)
-	proxified := manager.handlers[category]
+	proxified := setup.handlers[category]
 	if proxified == nil {
 		proxified = &ProxifiedHandler{
 			routes: make(map[string]ProxyHandleFunc),
 		}
-		manager.handlers[category] = proxified
+		setup.handlers[category] = proxified
 	} else if proxified.running {
-		return req.Fail("not possible to send since the handler is already running, stop")
+		if err := setup.stopProxyHandler(proxified); err != nil {
+			return req.Fail(fmt.Sprintf("stop proxy handler before set: %v", err))
+		}
 	}
-	if len(proxified.routes) == 0 && len(manager.routes) == 0 {
+	if len(proxified.routes) == 0 && len(setup.routes) == 0 {
 		return req.Fail(fmt.Sprintf("can not set a proxy since no proxy handle for `%s` or `default` for any command proxy handle is set", category))
 	}
 	if err := closeOutboundClients(proxified.outboundClients); err != nil {
@@ -914,16 +990,16 @@ func (manager *ProxySetup) onSetProxyHandler(req message.RequestInterface) messa
 		return req.Fail(fmt.Sprintf("newProxyHandler('%s'): %v", proxyConfig.Type, err))
 	}
 	handler.SetEndpoint(proxyConfig.Endpoint)
-	handler.SetPacker(manager)
-	if manager.logger != nil {
-		if err := handler.SetLogger(manager.logger); err != nil {
+	handler.SetPacker(setup)
+	if setup.logger != nil {
+		if err := handler.SetLogger(setup.logger); err != nil {
 			return req.Fail(fmt.Sprintf("handler.SetLogger: %v", err))
 		}
 	}
-	if err = handler.Route(message.Any, manager.handleFunc); err != nil {
+	if err = handler.Route(message.Any, setup.handleFunc); err != nil {
 		return req.Fail(fmt.Sprintf("Failed to route for proxifying (category: '%s').Route('%s'): %+v", category, message.Any, err))
 	}
-	mushroomURL, err := mushroom.As(manager.serviceLink, proxyConfig.Category)
+	mushroomURL, err := mushroom.As(setup.serviceLink, proxyConfig.Category)
 	if err != nil {
 		return req.Fail(fmt.Sprintf("handlers.AsHandlerLink('%s'): %v", proxyConfig.Category, err))
 	}
@@ -932,7 +1008,7 @@ func (manager *ProxySetup) onSetProxyHandler(req message.RequestInterface) messa
 	proxified.handler = handler
 	proxified.proxyConfig = proxyConfig
 	proxified.wasStarted = false
-	proxified.outboundClients, err = manager.newOutboundClients(proxyConfig)
+	proxified.outboundClients, err = setup.newOutboundClients(proxyConfig)
 	if err != nil {
 		return req.Fail(fmt.Sprintf("new outbound clients: %v", err))
 	}
@@ -951,7 +1027,7 @@ func validateProxyHandlerOutbounds(proxyConfig topologyConfig.ProxyHandler) erro
 	return nil
 }
 
-func (manager *ProxySetup) resolveOutboundService(mushroomURL mushroom.TopologyURL) (topologyConfig.Service, error) {
+func (setup *ProxySetup) resolveOutboundService(mushroomURL mushroom.TopologyURL) (topologyConfig.Service, error) {
 	topologyClient, err := topology.NewClient()
 	if err != nil {
 		return topologyConfig.Service{}, err
@@ -972,7 +1048,7 @@ func (manager *ProxySetup) resolveOutboundService(mushroomURL mushroom.TopologyU
 	return service, nil
 }
 
-func (manager *ProxySetup) ensureProxifiedOutboundClient(proxified *ProxifiedHandler, outboundURL mushroom.TopologyURL, allowKey string, hmacSecret string) error {
+func (setup *ProxySetup) ensureProxifiedOutboundClient(proxified *ProxifiedHandler, outboundURL mushroom.TopologyURL, allowKey string, hmacSecret string) error {
 	if proxified == nil {
 		return fmt.Errorf("proxified handler is nil")
 	}
@@ -985,11 +1061,11 @@ func (manager *ProxySetup) ensureProxifiedOutboundClient(proxified *ProxifiedHan
 		}
 	}
 
-	handler, err := manager.resolveOutboundHandler(outboundURL)
+	handler, err := setup.resolveOutboundHandler(outboundURL)
 	if err != nil {
 		return fmt.Errorf(`this.resolveOutboundHandler: %w`, err)
 	}
-	client, err := newOutboundClient(handler)
+	client, err := setup.newOutboundClient(handler)
 	if err != nil {
 		return fmt.Errorf(`newOutboundClient: %w`, err)
 	}
@@ -997,24 +1073,24 @@ func (manager *ProxySetup) ensureProxifiedOutboundClient(proxified *ProxifiedHan
 		client.Allow(allowKey)
 	}
 	client.Secure(proxified.handlerSecret)
-	configureOutboundReceiver(client)
 	cmd := outboundURL.AdditionalProps["command"]
 	client.Whitelist(cmd, hmacSecret)
+	setup.configureOutboundRequest(client)
 
 	proxified.outboundClients[outboundURL.String()] = client
 	return nil
 }
 
-func (manager *ProxySetup) resolveOutboundHandler(mushroomURL mushroom.TopologyURL) (topologyConfig.IndependentHandler, error) {
+func (setup *ProxySetup) resolveOutboundHandler(mushroomURL mushroom.TopologyURL) (topologyConfig.IndependentHandler, error) {
 	topologyClient, err := topology.NewClient()
 	if err != nil {
-		return topologyConfig.IndependentHandler{}, err
+		return topologyConfig.IndependentHandler{}, fmt.Errorf("topology.NewClient: %w\n", err)
 	}
 	defer topologyClient.Close()
 
 	record, err := topologyClient.Handler(mushroomURL.HandlerLink().AsDereference().String())
 	if err != nil {
-		return topologyConfig.IndependentHandler{}, err
+		return topologyConfig.IndependentHandler{}, fmt.Errorf("topology.Handler(%q): %w\n", mushroomURL.HandlerLink().AsDereference().String(), err)
 	}
 	handler, ok := record.AsIndependentHandler()
 	if !ok {
@@ -1023,7 +1099,7 @@ func (manager *ProxySetup) resolveOutboundHandler(mushroomURL mushroom.TopologyU
 	return handler, nil
 }
 
-func (manager *ProxySetup) newOutboundClients(proxyConfig topologyConfig.ProxyHandler) (map[string]outboundClient, error) {
+func (setup *ProxySetup) newOutboundClients(proxyConfig topologyConfig.ProxyHandler) (map[string]outboundClient, error) {
 	clients := make(map[string]outboundClient)
 	for i, outboundURL := range proxyConfig.Outbounds {
 		if outboundURL == "" {
@@ -1033,12 +1109,12 @@ func (manager *ProxySetup) newOutboundClients(proxyConfig topologyConfig.ProxyHa
 		if err != nil {
 			return nil, fmt.Errorf("mushroom.Parse(%q): %w", outboundURL, err)
 		}
-		handler, err := manager.resolveOutboundHandler(mushroomURL)
+		handler, err := setup.resolveOutboundHandler(mushroomURL)
 		if err != nil {
 			_ = closeOutboundClients(clients)
 			return nil, fmt.Errorf("outbounds[%d] %q: %w", i, outboundURL, err)
 		}
-		client, err := newOutboundClient(handler)
+		client, err := setup.newOutboundClient(handler)
 		if err != nil {
 			return nil, fmt.Errorf("outbounds[%d].newOutboundClient('%q'): %w", i, outboundURL, err)
 		}
@@ -1047,48 +1123,52 @@ func (manager *ProxySetup) newOutboundClients(proxyConfig topologyConfig.ProxyHa
 	return clients, nil
 }
 
-func newOutboundClient(handler topologyConfig.IndependentHandler) (outboundClient, error) {
+func (setup *ProxySetup) newOutboundClient(handler topologyConfig.IndependentHandler) (outboundClient, error) {
+	var client outboundClient
 	switch handler.Type {
 	case topologyConfig.SyncReplierType:
-		client, err := protocolClient.NewSyncReplier(handler.Endpoint.Id, handler.Endpoint.Port)
+		syncClient, err := protocolClient.NewSyncReplier(handler.Endpoint.Id, handler.Endpoint.Port)
 		if err != nil {
 			return nil, fmt.Errorf(`protocol/client.NewSyncReplier: %s`, err)
 		}
-
-		var c outboundClient = &syncReplierOutbound{
-			client,
-			handler.Type,
+		if setup.outboundRequestTimeout > 0 {
+			syncClient.Timeout(setup.outboundRequestTimeout)
 		}
-		return c, nil
+		if setup.outboundRequestAttempt > 0 {
+			syncClient.Attempt(setup.outboundRequestAttempt)
+		}
+		client = &syncReplierOutbound{syncClient, handler.Type}
 	case topologyConfig.ReplierType:
-		client, err := protocolClient.NewReplier(handler.Endpoint.Id, handler.Endpoint.Port)
+		replierClient, err := protocolClient.NewReplier(handler.Endpoint.Id, handler.Endpoint.Port)
 		if err != nil {
 			return nil, err
 		}
-		return &replierOutbound{client, handler.Type}, nil
+		client = &replierOutbound{replierClient, handler.Type}
 	case topologyConfig.PublisherType:
-		client, err := protocolClient.NewPublisher(handler.Endpoint.Id, handler.Endpoint.Port)
+		pubClient, err := protocolClient.NewPublisher(handler.Endpoint.Id, handler.Endpoint.Port)
 		if err != nil {
 			return nil, fmt.Errorf(`protocol/client.NewPublisher: %w`, err)
 		}
-		outbound := &publisherOutbound{client, handler.Type}
+		outbound := &publisherOutbound{pubClient, handler.Type}
 		configureOutboundReceiver(outbound)
-		return outbound, nil
+		client = outbound
 	case topologyConfig.PairType:
-		client, err := protocolClient.NewPair(handler.Endpoint.Id, handler.Endpoint.Port)
+		pairClient, err := protocolClient.NewPair(handler.Endpoint.Id, handler.Endpoint.Port)
 		if err != nil {
 			return nil, fmt.Errorf(`protocol/client.NewPair: %w`, err)
 		}
-		return &pairOutbound{client, handler.Type}, nil
+		client = &pairOutbound{pairClient, handler.Type}
 	case topologyConfig.WorkerType:
-		client, err := protocolClient.NewWorker(handler.Endpoint.Id, handler.Endpoint.Port)
+		workerClient, err := protocolClient.NewWorker(handler.Endpoint.Id, handler.Endpoint.Port)
 		if err != nil {
 			return nil, fmt.Errorf(`protocol/client.NewWorker: %w`, err)
 		}
-		return &workerOutbound{client, handler.Type}, nil
+		client = &workerOutbound{workerClient, handler.Type}
 	default:
 		return nil, fmt.Errorf("unsupported outbound handler type: %s", handler.Type)
 	}
+	setup.configureOutboundRequest(client)
+	return client, nil
 }
 
 func configureOutboundReceiver(client outboundClient) {
@@ -1112,8 +1192,8 @@ func closeOutboundClients(clients map[string]outboundClient) error {
 	return nil
 }
 
-func (manager *ProxySetup) defaultOutbound() (string, string, error) {
-	proxified, err := manager.firstProxifiedHandler()
+func (setup *ProxySetup) defaultOutbound() (string, string, error) {
+	proxified, err := setup.firstProxifiedHandler()
 	if err != nil {
 		return "", "", err
 	}
@@ -1127,13 +1207,13 @@ func (manager *ProxySetup) defaultOutbound() (string, string, error) {
 	return proxified.proxyConfig.Category, proxified.proxyConfig.Outbounds[0], nil
 }
 
-func (manager *ProxySetup) resolveOutboundRef(ref string) (string, string, error) {
+func (setup *ProxySetup) resolveOutboundRef(ref string) (string, string, error) {
 	if ref == "" {
 		return "", "", fmt.Errorf("outbound ref is empty")
 	}
 
-	for _, category := range manager.sortedProxifiedCategories() {
-		proxified := manager.handlers[Category(category)]
+	for _, category := range setup.sortedProxifiedCategories() {
+		proxified := setup.handlers[Category(category)]
 		if proxified == nil {
 			continue
 		}
@@ -1147,22 +1227,22 @@ func (manager *ProxySetup) resolveOutboundRef(ref string) (string, string, error
 	return "", "", fmt.Errorf("outbound %q not found", ref)
 }
 
-func (manager *ProxySetup) sortedProxifiedCategories() []string {
-	categories := make([]string, 0, len(manager.handlers))
-	for category := range manager.handlers {
+func (setup *ProxySetup) sortedProxifiedCategories() []string {
+	categories := make([]string, 0, len(setup.handlers))
+	for category := range setup.handlers {
 		categories = append(categories, string(category))
 	}
 	sort.Strings(categories)
 	return categories
 }
 
-func (manager *ProxySetup) firstProxifiedHandler() (*ProxifiedHandler, error) {
-	if len(manager.handlers) == 0 {
+func (setup *ProxySetup) firstProxifiedHandler() (*ProxifiedHandler, error) {
+	if len(setup.handlers) == 0 {
 		return nil, fmt.Errorf("no proxified handlers")
 	}
 
-	for _, category := range manager.sortedProxifiedCategories() {
-		proxified := manager.handlers[Category(category)]
+	for _, category := range setup.sortedProxifiedCategories() {
+		proxified := setup.handlers[Category(category)]
 		if proxified != nil && proxified.proxyConfig.Category != "" {
 			return proxified, nil
 		}
@@ -1188,23 +1268,40 @@ func newProxyHandler(handlerType topologyConfig.HandlerType) (protocolHandler.In
 	}
 }
 
+func newHandlerControlClient(handler protocolHandler.Interface) (*protocolClient.Control, error) {
+	endpoint := handler.Endpoint()
+	if endpoint == (message.Endpoint{}) {
+		return nil, fmt.Errorf("handler endpoint is empty")
+	}
+
+	controlEndpoint := protocolHandler.NewInternalControlEndpoint(endpoint)
+	controlClient, err := protocolClient.NewControl(controlEndpoint.Id, controlEndpoint.Port)
+	if err != nil {
+		return nil, fmt.Errorf("client.NewControl('%s'): %w", controlEndpoint.Id, err)
+	}
+	controlClient.Timeout(time.Second)
+	controlClient.Attempt(1)
+
+	return controlClient, nil
+}
+
 /****************************************************************************
  * ProxyHandlers also implements the message.Packer interface.
  * Although all messages within noPerfection must follow noPerfection/protocol/message.RequestInterface and noPerfection/protocol/message.ReplyInterface interfaces,
  * With the packers we can add a tail to them and within the structs like this ProxyHandler,
 ****************************************************************************/
 
-func (manager *ProxySetup) DeserializeRequest(zmqEnvelope []string) (message.RequestInterface, string, error) {
-	return manager.deserializeProxyRequest(zmqEnvelope)
+func (setup *ProxySetup) DeserializeRequest(zmqEnvelope []string) (message.RequestInterface, string, error) {
+	return setup.deserializeProxyRequest(zmqEnvelope)
 }
 
-func (manager *ProxySetup) deserializeProxyRequest(zmqEnvelope []string) (message.RequestInterface, string, error) {
+func (setup *ProxySetup) deserializeProxyRequest(zmqEnvelope []string) (message.RequestInterface, string, error) {
 	if err := message.ValidEnvelope(zmqEnvelope); err != nil {
 		return nil, "", err
 	}
 
 	conId, msg, tail := message.EnvelopeToMessage(zmqEnvelope)
-	hmacHash, outboundRef, err := manager.parseProxyRequestTail(tail)
+	hmacHash, outboundRef, err := setup.parseProxyRequestTail(tail)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1228,14 +1325,23 @@ func (manager *ProxySetup) deserializeProxyRequest(zmqEnvelope []string) (messag
 	var proxifiedHandler string
 	var outboundURL string
 	if outboundRef != "" {
-		proxifiedHandler, outboundURL, err = manager.resolveOutboundRef(outboundRef)
+		proxifiedHandler, outboundURL, err = setup.resolveOutboundRef(outboundRef)
 		if err != nil {
 			return nil, "", err
 		}
 	} else {
-		proxifiedHandler, outboundURL, err = manager.defaultOutbound()
+		proxifiedHandler, outboundURL, err = setup.defaultOutbound()
 		if err != nil {
-			return nil, "", err
+			// Local proxy routes can run without outbounds; Forward() resolves them later.
+			proxified, ferr := setup.firstProxifiedHandler()
+			if ferr != nil {
+				return nil, "", err
+			}
+			if proxified.proxyConfig.Category == "" {
+				return nil, "", err
+			}
+			proxifiedHandler = proxified.proxyConfig.Category
+			outboundURL = ""
 		}
 	}
 
@@ -1243,16 +1349,16 @@ func (manager *ProxySetup) deserializeProxyRequest(zmqEnvelope []string) (messag
 		Request:          request,
 		proxifiedHandler: proxifiedHandler,
 		outboundURL:      outboundURL,
-		manager:          manager,
+		handlersSetup:    setup,
 	}, hmacHash, nil
 }
 
-func (manager *ProxySetup) parseProxyRequestTail(tail []string) (hmacHash string, outboundRef string, err error) {
+func (setup *ProxySetup) parseProxyRequestTail(tail []string) (hmacHash string, outboundRef string, err error) {
 	switch len(tail) {
 	case 0:
 		return "", "", nil
 	case 1:
-		if _, _, resolveErr := manager.resolveOutboundRef(tail[0]); resolveErr == nil {
+		if _, _, resolveErr := setup.resolveOutboundRef(tail[0]); resolveErr == nil {
 			return "", tail[0], nil
 		}
 		return tail[0], "", nil
@@ -1268,7 +1374,7 @@ func proxyEnvelopeHMACTail(hmac ...string) []string {
 	return nil
 }
 
-func (manager *ProxySetup) DeserializeReply(zmqEnvelope []string) (message.ReplyInterface, string, error) {
+func (setup *ProxySetup) DeserializeReply(zmqEnvelope []string) (message.ReplyInterface, string, error) {
 	if err := message.ValidEnvelope(zmqEnvelope); err != nil {
 		return nil, "", err
 	}
@@ -1301,7 +1407,7 @@ func proxyHMACFromTail(tail []string) (hmacHash string, rest []string) {
 	return tail[0], tail[1:]
 }
 
-func (manager *ProxySetup) SerializeRequest(request message.RequestInterface, hmac ...string) ([]string, error) {
+func (setup *ProxySetup) SerializeRequest(request message.RequestInterface, hmac ...string) ([]string, error) {
 	str := request.String()
 	if str == "" {
 		return nil, fmt.Errorf("request.String returned an empty string")
@@ -1317,7 +1423,7 @@ func (manager *ProxySetup) SerializeRequest(request message.RequestInterface, hm
 	return message.MessageToEnvelope(request.ConId(), str, tail...), nil
 }
 
-func (manager *ProxySetup) SerializeReply(reply message.ReplyInterface, hmac ...string) ([]string, error) {
+func (setup *ProxySetup) SerializeReply(reply message.ReplyInterface, hmac ...string) ([]string, error) {
 	str := reply.String()
 	if str == "" {
 		return nil, fmt.Errorf("request.String returned an empty string")
@@ -1326,10 +1432,10 @@ func (manager *ProxySetup) SerializeReply(reply message.ReplyInterface, hmac ...
 	return message.MessageToEnvelope(reply.ConId(), str, proxyEnvelopeHMACTail(hmac...)...), nil
 }
 
-func (manager *ProxySetup) EmptyRequest() message.RequestInterface {
+func (setup *ProxySetup) EmptyRequest() message.RequestInterface {
 	return &ProxyRequest{}
 }
 
-func (manager *ProxySetup) EmptyReply() message.ReplyInterface {
+func (setup *ProxySetup) EmptyReply() message.ReplyInterface {
 	return &ProxyReply{}
 }

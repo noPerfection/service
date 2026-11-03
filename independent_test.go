@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -81,6 +82,19 @@ func setProxyMushroomURL(t *testing.T, proxy *Proxy, configPath string) {
 	require.NoError(t, err)
 }
 
+// topologyProbeUnavailable is true when the in-process topology handler is not reachable
+// (stopped or never started). Probe errors use "request-timeout" in wrapped client errors.
+func topologyProbeUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, message.ErrReqTimeout) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "timeout")
+}
+
 func closeTopologyHandler(t *testing.T) {
 	t.Helper()
 
@@ -90,54 +104,52 @@ func closeTopologyHandler(t *testing.T) {
 		if err != nil {
 			return
 		}
-		probe.Timeout(200 * time.Millisecond)
+		probe.Timeout(50 * time.Millisecond)
 		probe.Attempt(1)
 		running, probeErr := probe.IsRunning()
 		_ = probe.Close()
-		if probeErr != nil {
-			if strings.Contains(probeErr.Error(), "request_timeout") {
-				return
-			}
-		} else if !running {
+		if topologyProbeUnavailable(probeErr) {
+			return
+		}
+		if probeErr == nil && !running {
 			return
 		}
 
 		controlEndpoint := protocolHandler.NewInternalControlEndpoint(topology.HandlerEndpoint())
 		controlClient, err := protocolClient.NewSyncReplier(controlEndpoint.Id, controlEndpoint.Port)
 		if err != nil {
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond)
 			continue
 		}
-		controlClient.Timeout(2 * time.Second)
+		controlClient.Timeout(500 * time.Millisecond)
 		controlClient.Attempt(1)
 		reply, err := controlClient.Request(&message.Request{
-			Command:    protocolHandler.HandlerClose,
+			Command:    protocolHandler.HandlerStop,
 			Parameters: datatype.New(),
 		})
 		_ = controlClient.Close()
 		if err != nil || !reply.IsOK() {
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond)
 			continue
 		}
 
-		stopDeadline := time.Now().Add(2 * time.Second)
+		stopDeadline := time.Now().Add(500 * time.Millisecond)
 		for time.Now().Before(stopDeadline) {
 			probe, err := topology.NewClient()
 			if err != nil {
 				return
 			}
-			probe.Timeout(500 * time.Millisecond)
-			probe.Attempt(2)
+			probe.Timeout(50 * time.Millisecond)
+			probe.Attempt(1)
 			running, probeErr := probe.IsRunning()
 			_ = probe.Close()
-			if probeErr != nil {
-				if strings.Contains(probeErr.Error(), "request_timeout") {
-					return
-				}
-			} else if !running {
+			if topologyProbeUnavailable(probeErr) {
 				return
 			}
-			time.Sleep(100 * time.Millisecond)
+			if probeErr == nil && !running {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
 }
@@ -153,7 +165,7 @@ func requireIsolatedTopologyHandler(t *testing.T) {
 	client.Attempt(1)
 	running, err := client.IsRunning()
 	if err != nil {
-		if strings.Contains(err.Error(), "request_timeout") {
+		if topologyProbeUnavailable(err) {
 			return
 		}
 		require.NoError(t, err)

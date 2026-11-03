@@ -302,7 +302,7 @@ func (m *ProxyManager) IsServiceRunning(serviceURL string, attempts ...int) (boo
 	if serviceConfig.Name == m.serviceName {
 		return m.running, nil
 	}
-	return false, fmt.Errorf("Not implemented isServiceRunning for " + serviceURL)
+	return false, fmt.Errorf("Not implemented isServiceRunning for %s", serviceURL)
 	// return isServiceRunningWithReload(m.topology, serviceName, m.secretKey, m.getHmacSecret(serviceName), attempts...)
 }
 
@@ -326,9 +326,10 @@ func (m *ProxyManager) StopService(serviceName string) error {
 		m.stopBackgroundHandshake()
 
 		if m.setup != nil {
-			if err := m.proxyHandlersRequest(handlers.StopProxyHandlersCommand); err != nil {
+			if err := m.proxyHandlersRequest(handlers.CloseProxyHandlersCommand); err != nil && stopErr == nil {
 				stopErr = err
-			} else if err := m.setup.Close(); err != nil {
+			}
+			if err := m.setup.Close(); err != nil && stopErr == nil {
 				stopErr = fmt.Errorf("proxyHandlersClient.Close: %w", err)
 			}
 			m.setup = nil
@@ -340,7 +341,7 @@ func (m *ProxyManager) StopService(serviceName string) error {
 			m.topology = nil
 		}
 
-		if err := handlers.CloseViaControl(m.Interface); err != nil && stopErr == nil {
+		if err := m.Interface.Close(); err != nil && stopErr == nil {
 			stopErr = fmt.Errorf("manager handler close: %w", err)
 		}
 
@@ -387,19 +388,6 @@ func (m *ProxyManager) startInprocServiceIfNeeded(serviceName string) (string, b
 	}
 	id, err := startInprocService(endpoint, handlerType, record.Name)
 	return id, true, err
-}
-
-// Close closes the manager, and service as well.
-func (m *ProxyManager) Close() error {
-	if m == nil {
-		return fmt.Errorf("manager is nil")
-	}
-
-	if err := m.StopService(m.serviceName); err != nil {
-		return err
-	}
-
-	return nil
 }
 
 func (m *ProxyManager) Running() bool {
@@ -655,7 +643,6 @@ func (m *ProxyManager) proxySetupRegisterOutbounds(inboundURL, outboundURL strin
 	if outboundPublicKey != "" {
 		params.Set("outbound-public-key", outboundPublicKey)
 	}
-
 	reply, err := m.proxySetupRoundTrip(&message.Request{
 		Command:    handlers.RegisterHandlerOutboundsCommand,
 		Parameters: params,
@@ -695,7 +682,7 @@ func (m *ProxyManager) registerOutboundContext(inboundURL, outboundURL mushroom.
 
 	outboundEndpoint, err := m.proxyEndpointForRouteURL(outboundURL, outboundServiceConfig)
 	if err != nil {
-		return "", fmt.Errorf("m.proxyEndpointForRouteURL('%s'): %v", err)
+		return "", fmt.Errorf("m.proxyEndpointForRouteURL: %w", err)
 	}
 
 	publicKey := ""
@@ -878,60 +865,32 @@ func (m *ProxyManager) onSecureEdges(req message.RequestInterface) message.Reply
 		return req.Fail("topology is nil")
 	}
 
-	progress, _ := req.RouteParameters().StringValue(SecureEdgesProgressParam)
-	if progress == "" {
-		return req.Fail("progress is required")
+	inboundsRaw, err := req.RouteParameters().NestedValue("inbounds")
+	if err != nil {
+		return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('inbounds'): %v", err))
 	}
-
-	switch progress {
-	case SecureEdgesProgressManagerInDeps:
-		outboundsRaw, err := req.RouteParameters().NestedValue("outbounds")
-		if err != nil {
-			return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('outbounds'): %v", err))
-		}
-		outbounds := make(map[string]string)
-		if err := outboundsRaw.Interface(&outbounds); err != nil {
-			return req.Fail(fmt.Sprintf("outboundsRaw.Interface: %v", err))
-		}
-		for depRoute, depURL := range outbounds {
-			if depURL == "" {
-				return req.Fail(fmt.Sprintf("outbound %q has no dep", depRoute))
-			}
-			if err := m.allowOutboundManager(depURL); err != nil {
-				return req.Fail(fmt.Sprintf("allowOutboundManager(%q from %q): %v", depURL, depRoute, err))
-			}
-		}
-		return req.Ok(datatype.New())
-	case SecureEdgesProgressDepsInDeps:
-		inboundsRaw, err := req.RouteParameters().NestedValue("inbounds")
-		if err != nil {
-			return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('inbounds'): %v", err))
-		}
-		inbounds := make(map[string]string)
-		if err := inboundsRaw.Interface(&inbounds); err != nil {
-			return req.Fail(fmt.Sprintf("inboundsRaw.Interface: %v", err))
-		}
-		grouped := make(map[string]map[string]string)
-		for protectedRouteURL, inboundRouteURL := range inbounds {
-			inboundURL, err := asTopologyURL(inboundRouteURL, m.topology)
-			if err != nil {
-				return req.Fail(fmt.Sprintf("asTopologyURL(%q): %v", inboundRouteURL, err))
-			}
-			depURL := inboundURL.As(mushroom.SERVICE).AsDereference().String()
-			if grouped[depURL] == nil {
-				grouped[depURL] = make(map[string]string)
-			}
-			grouped[depURL][protectedRouteURL] = inboundRouteURL
-		}
-		for depURL, callerInbounds := range grouped {
-			if err := m.handshakeCallerInboundDep(depURL, callerInbounds); err != nil {
-				return req.Fail(fmt.Sprintf("handshakeCallerInboundDep(%q): %v", depURL, err))
-			}
-		}
-		return req.Ok(datatype.New())
-	default:
-		return req.Fail(fmt.Sprintf("unknown secure-edges progress %q", progress))
+	inbounds := make(map[string]string)
+	if err := inboundsRaw.Interface(&inbounds); err != nil {
+		return req.Fail(fmt.Sprintf("inboundsRaw.Interface: %v", err))
 	}
+	grouped := make(map[string]map[string]string)
+	for protectedRouteURL, inboundRouteURL := range inbounds {
+		inboundURL, err := asTopologyURL(inboundRouteURL, m.topology)
+		if err != nil {
+			return req.Fail(fmt.Sprintf("asTopologyURL(%q): %v", inboundRouteURL, err))
+		}
+		depURL := inboundURL.As(mushroom.SERVICE).AsDereference().String()
+		if grouped[depURL] == nil {
+			grouped[depURL] = make(map[string]string)
+		}
+		grouped[depURL][protectedRouteURL] = inboundRouteURL
+	}
+	for depURL, callerInbounds := range grouped {
+		if err := m.handshakeCallerInboundDep(depURL, callerInbounds); err != nil {
+			return req.Fail(fmt.Sprintf("handshakeCallerInboundDep(%q): %v", depURL, err))
+		}
+	}
+	return req.Ok(datatype.New())
 }
 
 func (m *ProxyManager) allowOutboundManager(depURL string) error {
@@ -1134,91 +1093,6 @@ func (m *ProxyManager) handshakeCallerInboundDep(depURL string, callerInbounds m
 	return nil
 }
 
-func (m *ProxyManager) whitelistDepsInDeps(depURL string) error {
-	fullURL, err := asTopologyURL(depURL, m.topology)
-	if err != nil {
-		return fmt.Errorf("asTopologyURL(%q): %w", depURL, err)
-	}
-
-	depServiceURL := fullURL.As(mushroom.SERVICE)
-
-	m.mu.Lock()
-	secret := m.outboundSecrets[depServiceURL.AsDereference().String()]
-	m.mu.Unlock()
-	if secret == "" {
-		return fmt.Errorf("dep %q has no self-in-deps handshake secret", depURL)
-	}
-
-	depService, err := m.topology.Service(depServiceURL.AsDereference().String())
-	if err != nil {
-		return fmt.Errorf("topology.Service(%q): %w", depServiceURL.AsDereference().String(), err)
-	}
-
-	managerHandler, err := depService.HandlerByCategory(topologyConfig.ServiceManagerCategory)
-	if err != nil {
-		return fmt.Errorf("dep %q manager handler: %w", depService.Name, err)
-	}
-	ind, ok := managerHandler.AsIndependentHandler()
-	if !ok {
-		return fmt.Errorf("dep %q manager handler is invalid", depService.Name)
-	}
-
-	socket, err := protocolClient.New(ind.Endpoint.Id, ind.Endpoint.Port, protocolClient.SyncReplierType)
-	if err != nil {
-		return fmt.Errorf("client.New: %w", err)
-	}
-	defer socket.Close()
-
-	node := &topology.Client{Socket: socket}
-	depManagerLink := depServiceURL.New(topologyConfig.ServiceManagerCategory)
-	pubKey, err := getPublicKeyFromConfig(depManagerLink.String(), m.topology)
-	if err != nil {
-		return fmt.Errorf("getPublicKeyFromConfig(%q): %w", depManagerLink.String(), err)
-	}
-	node.Socket.Allow(pubKey)
-	node.Socket.Secure(m.secretKey)
-	node.Timeout(handshakeRequestTimeout(depService))
-	node.Attempt(1)
-
-	serviceURL, err := m.proxyServiceURL()
-	if err != nil {
-		return fmt.Errorf("proxyServiceURL: %w", err)
-	}
-
-	depInbounds, err := filterTopologyInbounds(m.inbounds, depServiceURL, serviceURL, true)
-	if err != nil {
-		return fmt.Errorf("filterTopologyInbounds: %w", err)
-	}
-
-	inbounds := make(map[string]string, len(depInbounds))
-	for route, inboundURL := range depInbounds {
-		inbounds[route] = inboundURL.String()
-	}
-	if len(inbounds) == 0 {
-		return nil
-	}
-
-	if err := node.Socket.Whitelist(message.Any, secret); err != nil {
-		return fmt.Errorf("socket.Whitelist(%q): %w", message.Any, err)
-	}
-
-	msg := &message.Request{
-		Command: SecureEdges,
-		Parameters: datatype.New().
-			Set(SecureEdgesProgressParam, SecureEdgesProgressDepsInDeps).
-			Set("inbounds", inbounds),
-	}
-
-	reply, err := node.Request(msg)
-	if err != nil {
-		return fmt.Errorf("socket.Request(%q): %w", SecureEdges, err)
-	}
-	if !reply.IsOK() {
-		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
-	}
-	return nil
-}
-
 func (m *ProxyManager) onSetProxyHandler(req message.RequestInterface) message.ReplyInterface {
 	if _, err := req.RouteParameters().NestedValue("config"); err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('config'): %v", err))
@@ -1259,7 +1133,7 @@ func (m *ProxyManager) registerHandlerOutbounds(handlerCategory string, endpoint
 }
 
 func (m *ProxyManager) requireHandlerSecure(handlerCategory string, controlTimeout time.Duration) (string, error) {
-	return "", nil
+	return m.proxySetupRequireSecure(handlerCategory, controlTimeout)
 }
 
 func (m *ProxyManager) requireHandlerSecureOutbound(handlerCategory string, controlTimeout time.Duration) (string, error) {
@@ -1343,11 +1217,15 @@ func (m *ProxyManager) proxySetupRoundTrip(req *message.Request) (message.ReplyI
 	if err := m.setup.Send(req); err != nil {
 		return nil, fmt.Errorf("proxySetup.Send(%q): %w", req.Command, err)
 	}
-	reply := <-m.setup.Receive()
-	if reply == nil {
-		return nil, fmt.Errorf("proxySetup.Receive(%q): no reply", req.Command)
+	select {
+	case reply := <-m.setup.Receive():
+		if reply == nil {
+			return nil, fmt.Errorf("proxySetup.Receive(%q): no reply", req.Command)
+		}
+		return reply, nil
+	case <-time.After(2 * time.Second):
+		return nil, fmt.Errorf("proxySetup.Receive(%q): timeout", req.Command)
 	}
-	return reply, nil
 }
 
 func (m *ProxyManager) setProxyHandlers() error {

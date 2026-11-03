@@ -159,7 +159,7 @@ func TestSecureInboundCons(t *testing.T) {
 			inboundCons: map[string]*InboundConnection{route: inboundCon},
 		}, map[string]EdgeConnectionMsg{
 			route: {Status: STATUS_MANAGER_WAITING},
-		})
+		}, nil)
 		if inboundCon.status.Get() != STATUS_MANAGER_UNSET {
 			t.Fatalf("status = %s, want %s", inboundCon.status.Get(), STATUS_MANAGER_UNSET)
 		}
@@ -184,7 +184,7 @@ func TestSecureInboundCons(t *testing.T) {
 			inboundCons: map[string]*InboundConnection{route: inboundCon},
 		}, map[string]EdgeConnectionMsg{
 			route: {Status: STATUS_MANAGER_NOT_FOUND, DepURL: callerRoute.String()},
-		})
+		}, nil)
 		if inboundCon.status.Get() != STATUS_MANAGER_UNSET {
 			t.Fatalf("status = %s, want %s", inboundCon.status.Get(), STATUS_MANAGER_UNSET)
 		}
@@ -197,7 +197,7 @@ func TestSecureInboundCons(t *testing.T) {
 			inboundCons: map[string]*InboundConnection{route: inboundCon},
 		}, map[string]EdgeConnectionMsg{
 			route: {Status: STATUS_MANAGER_SECURED, CacheHash: "computed"},
-		})
+		}, nil)
 		if inboundCon.status.Get() != STATUS_MANAGER_SECURED {
 			t.Fatalf("status = %s, want %s", inboundCon.status.Get(), STATUS_MANAGER_SECURED)
 		}

@@ -1,10 +1,4 @@
-# noPerfection
-
-**noPerfection** is the **first [zeromq](https://zeromq.org/) based framework** for writing distributed systems.
-I wrote it for myself to quickly write backends, deamons and desktop apps without worrying about the technical debts. Super glad to share it for others, so much that its under **public domain** :).
-
-
-# Understanding **noPerfection** 
+# Mushroom
 
 This paper introduces the how noPerfection works. From the high level concepts to the lower level concepts.
 
@@ -13,11 +7,11 @@ This paper introduces the how noPerfection works. From the high level concepts t
 > * use it to implement noPerfection in other programming language.
 > * use it to modify or extend the framework for unexpected cases.
 
-## Mushroom
-
 > defined in [ahmetson/mushroom](https://github.com/ahmetson/mushroom)
 
-Mushroom is opposite of the web, a different form to interconnect the internet data. It's a url format based on the package-url scheme, it aims to make source code internals addressable across any programming languages.
+Mushroom is opposite of the world wide web. Mushroom is a concept of internent as a inter-connected applications, as opposed to the web as the information system. 
+
+Mushroom is a url format based on the package-url scheme, it aims to make source code addressable across any programming languages.
 
 Every service (*explain in the next section*) has its own unique mushroom URL that is equivalent to the purl.
 

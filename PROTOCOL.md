@@ -104,6 +104,9 @@ It inverts the dependency's outbound send by root, to the root's inbound in the 
 For proxies it adds the outbound credentials to the proxy's handler.
 For extensions it adds them to the npac (so any client will have it automatic authentication)
 
+---
+If context and caller are not the same, then prepares the outbounds.
+
 ##### Why invert in the topology
 Because of the principle of the noPerfection's design. Every service treats topology from its own point of view.
 
@@ -134,7 +137,7 @@ It means the `p(d)` has outbound connection pointing to `p(u)`.
 2. `p(d)` evaluates and returns result back. Since its first call and `p(d)` doesn't know about any outbound connections. it returns outbound connection status as `STATUS_MANAGER_NOT_FOUND`.
 3. `i(h)` calls `secureOutboundConnection`; *if status is STATUS_MANAGER_NOT_FOUND only*; `p(d)` calls `onSecureOutboundConnection`. Upon successful return sets status as `STATUS_MANAGER_WAITING`.
 
-#### SecureOutboundConnection
+#### secureOutboundConnection
 Is lets know the dependency a private key that it allows other dependency to access it within the context of the root only.
 
 It runs in a goroutine.
@@ -152,15 +155,15 @@ outbound connection =
     )
 ```
 
-#### OnSecureOutboundConnection
+#### onSecureOutboundConnection
 Initiates own topology context but inverts the way how it stores data. 
 
 It stores outbound connection as the connection manager with the client as nil in a following format
 
 ```
-d = topology context [i(h)][p(u)]
+status = topology context [i(h)][p(u)]
 
-d.manager connection = (
+status.manager connection = (
     client = nil, 
     status = unset,
     public key
@@ -172,6 +175,8 @@ It inverts the dependency's outbound send by root, to the root's inbound in the 
 
 For proxies it adds the outbound credentials to the proxy's handler.
 For extensions it adds them to the npac (so any client will have it automatic authentication)
+
+> include step 5. outbound edges's [onSecureOutboundConnection addition](#onsecureoutboundconnection-addition)
 
 #### How dependency updates the status of outbound connection?
 Dependency with the outbound connection updates the status of outbound connection in two ways.
@@ -189,7 +194,7 @@ to use the authentication credentials.
 It's when dependency B receives a message from a dependency A within the context of the root.
 Root evaluating the inbound connections targets the dependency B.
 
-It's the pair with the [outbound connections](#secureoutbound). See also [why inbound to outbound?](#why-from-inbound-to-outbound) since it explains relationship between these two pairs.
+It's the pair with the [outbound connections](#status-3-outbound-connections). See also [why inbound to outbound?](#why-from-inbound-to-outbound) since it explains relationship between these two pairs.
 
 #### Algorithm
 Given: independent `i(h)` with proxy `p(u)`, `p(d)`, where `p(d)->p(u)`.
@@ -218,7 +223,7 @@ inbound connection =
     )
 ```
 
-#### OnSecureInboundConnection
+#### onSecureInboundConnection
 Initiates own topology context but inverts the way how it stores data. 
 
 It stores inbound connection as the connection manager with the client in a following format
@@ -250,6 +255,79 @@ The `p(u)` has a dependency.
 1. it's set in the handshakeDep using the connect manager.
 see the phase 1.
 
+### Status 5. outbound edges
+Outbound edges are dependency to dependency connection.
+Its initiated by the [step 3. outbound connections](#status-3-outbound-connections), when it secures the outbound connection.
+
+The [secureOutboundConnection](#secureoutboundconnection) adds to the request parameters the `outbounds`.
+This `outbounds` parameters is derived from the `ServiceStatus.outboundEdges`.
+
+#### Algorithm addition
+Given: independent `i(h)` with proxy `p(u)`, `p(d)`, where `p(d)->p(u)`.
+It means the `p(d)` has outbound edges pointing to `p(u)`.
+1. `i(h)` calls `EvaluateStatus` and sends outbounds edges.
+2. `p(d)` evaluates and returns result back. Since its first call and `p(d)` doesn't know about any outbound edges. it returns outbound edge status as `STATUS_ROUTE_NOT_FOUND`.
+3. `i(h)` calls `secureOutboundConnection`; *if status is STATUS_MANAGER_NOT_FOUND or any of the edges are not STATUS_ROUTE_SECURED*; `p(d)` calls `onSecureOutboundConnection`. Upon successful return sets status as `STATUS_ROUTE_UNSET`.
+4. `i(h)` calls `EvaluateStatus` again by sending the edges
+5. `p(d)` evaluates and returns result back as `STATUS_ROUTE_UNSET`.
+6. `i(h)` calls `secureOutboundConnection` and if evaluates status is `STATUS_ROUTE_UNSET` then in `i(h)`'s outboundEdge sets the status to `STATUS_ROUTE_WAITING`, otherwise if status is `STATUS_ROUTE_SECURED` it skips the security process since its already secured. Otherwise it sets what was evaluated and returned.
+
+#### secureOutboundConnection addition
+This method's primary purpose is to secure the outbounds.
+We change it to secure the changed edges too. If edge is changed for some reason, but connection is secure,
+then secureOutboundConnection is only includes the `edges`.
+
+Edges included if any outbound edge whose route url's service matches this outbound connection.
+Those edge evaluated status is `STATUS_ROUTE_UNSET` or `STATUS_ROUTE_SECURED`, then it skips them. Otherwise includes in security.
+If the evaluation returns public key, and its not empty, then set it in the outbound edge's public key.
+
+#### onSecureOutboundConnection addition
+Inverts the `outbounds` parameters to the `inbounds`, and sets it in the topology context.
+
+Sets the status of the inbounds as the `STATUS_ROUTE_UNSET`.
+Saves the topology context with the inbounds.
+
+Use the `ManagerInterface`'s `requireHandlerSecureOutbound` and secure the outbounds.
+The interface is available as the `managerSelf` property. The method returns the generated public key.
+Store the public key in the node's `publicKeys`. Store the public key in the `inbounds.PublicKey`.
+
+### Status 6. inbound edges
+Inbound edges are dependency to dependency connections.
+Its initiated by the [step 4. inbound connections](#status-4-inbound-connections), when it secures the inbound connection.
+
+The [secureInboundConnection](#secureinboundconnection) adds to the request parameters the `inbounds`.
+This `inbounds` parameters is derived from the `ServiceStatus.inboundEdges`.
+
+#### Algorithm addition
+Given: independent `i(h)` with proxy `p(u)`, `p(d)`, where `p(d)->p(u)`.
+It means the `p(u)` has inbound edges pointing to `p(d)`.
+1. `i(h)` calls `EvaluateStatus` and sends inbound edges.
+2. `p(u)` evaluates and returns result back. Since its first call and `p(u)` doesn't know about any inbound edges. it returns inbound edge status as `STATUS_ROUTE_NOT_FOUND`.
+3. `i(h)` calls `secureInboundConnection`; *if status is STATUS_MANAGER_NOT_FOUND or any of the edges are not STATUS_ROUTE_SECURED*; `p(u)` calls `onSecureInboundConnection`. Upon successful return sets status as `STATUS_ROUTE_UNSET`.
+4. `i(h)` calls `EvaluateStatus` again by sending the edges
+5. `p(u)` evaluates and returns result back as `STATUS_ROUTE_UNSET`.
+6. `i(h)` calls `secureInboundConnection` and if evaluates status is `STATUS_ROUTE_UNSET` then in `i(h)`'s inboundEdge sets the status to `STATUS_ROUTE_WAITING`, otherwise if status is `STATUS_ROUTE_SECURED` it skips the security process since its already secured. Otherwise it updates the status from evaluated, and if root already has same status it ticks it.
+
+Notice, if it updates the status from evaluation then it will also set the computed hash returned back evalution.
+That computed hash is set for the inbound edge target's outbound edge as well.
+
+#### secureInboundConnection addition
+This method's primary purpose is to secure the inbounds.
+We change it to secure the changed edges too. If edge is changed for some reason, but connection is secure,
+then secureInboundConnection is only includes the `edges`.
+
+Edges included if any inbound edge whose route url's service matches this inbound connection.
+Those edge evaluated status is `STATUS_ROUTE_UNSET` or `STATUS_ROUTE_SECURED`, then it skips them. Otherwise includes in security.
+
+From the target dep's find the outbound edge and retreive its public key. If public key is set UNSET and skip it.
+
+#### onSecureInboundConnection addition
+Inverts the `inbounds` parameters to the `outbounds`, and sets it in the topology context.
+
+Sets the status of the inbounds as the `STATUS_ROUTE_UNSET`.
+Saves the topology context with the inbounds.
+
+Set the public key in the `m.publicKeys` from the received outbounds's public key.
 ---
 
 ## Phase 2 methods
@@ -259,12 +337,10 @@ Receives the status as `ServiceStatusMsg` with the 6 parts.
 Each of them evaluated differently.
 
 #### part 1: outbounds
-if status from service is CHECKING, simply skip it.
 invert the dependency's outbounds sent by route to route's inbounds in dependency (that evaluates status).
 
 #### part 2: outbound connections
-if status from service is CHECKING, simply skip it.
-if context and calling service urls match then:
+if caller's url equal to the context url:
     inverts the dependency's outbound connection sent by route to outbound target's manager connection in dependency.
 
     the manager connection will not have the client to send out. only a public key, hmac, status, and computed hash.
@@ -281,14 +357,59 @@ if context and calling service urls match then:
             if hash matches it returns `STATUS_MANAGER_SECURED`.
 
 ---
-the caller will tick its own topology context if its secured and evaluating status also returns secured status.
+###### part 2: ticking
+The evaluate status would be coming from the dependency.
+It's when context url and caller url don't match.
 
-##### part 3: inbound connections
+the caller will tick its own topology context's manager if its secured and evaluating status also returns secured status.
+
+#### part 3: inbound connections
 if status from service is CHECKING, simply skip it.
 inverts the dependency's inbound connection sent by route to inbound's target's manager connection in the dependency.
 it checks for the manager client, and if its not set (like in first time) it will return `STATUS_MANAGER_NOT_FOUND`.
 if manager status is not secured it will return that status simply.
 if manager status is secured and received status are secured, then both of their hash (that is received from the root) will be compared. if mismatch will return status `STATUS_MANAGER_MISMATCH`. Otherwise it will return `STATUS_MANAGER_SECURED`.
+
+
+#### part 4: outbound edges
+if caller url is same as context url:
+    inverts the dependency's outbound edge sent by root to outbound target's inbounds.
+    Now, outbound target has a manager connection (thanks to [part 2: outbound connections](#part-2-outbound-connections)),
+    and inbounds.
+
+    if inbounds doesn't exist, return `STATUS_ROUTE_UNSET`.
+    if inbounds exist and its `STATUS_ROUTE_SECURED`, then compare the computed hash. If mismatch return the `STATUS_ROUTE_MISMATCH`, otherwise tick the secured and evaluated status kept as it is.
+    if inbound exist and its `STATUS_ROUTE_SECURED`, while the root's outbound edge status is `STATUS_ROUTE_UNSET` it returns `STATUS_ROUTE_SECURED` and computed hash, it means root is crashed and lost status, so evaluation restures the status for the root.
+    if inbounds exist and its not secured, then return that as the evaluated status.
+    it also sets to root's outbound edge's public key, the public key to the caller by fetching it from the inbounds' PublicKey.
+
+---
+##### part 4: ticking
+if caller url is not same as context url,
+    and caller sent the `outbounds`, then invert into `inbounds` and tick the status.
+    if in topology the inbounds doesn't exist, then return NOT_FOUND, if status is not `SECURED` it returns `MISMATCH`.
+    if secured, then ticks The `STATUS_ROUTE_UNSET` converts to `STATUS_ROUTE_SECURED` by the onSecureOutbound from the dependency.
+
+#### part 5: inbound edges
+if caller url is same as context url:
+    inverts the dependency's inbound edge sent by root to inbound target's outbounds.
+    Now, outbound target has a manager connection (thanks to [part 3: inbound connections](#part-3-inbound-connections)),
+    and outbounds.
+
+    if outbounds doesn't exist, return `STATUS_ROUTE_UNSET`.
+    if outbounds exist and its `STATUS_ROUTE_SECURED`, then compare the computed hash. If mismatch return the `STATUS_ROUTE_MISMATCH`, otherwise tick the secured and evaluated status kept as it is.
+    if inbound exist and its `STATUS_ROUTE_SECURED`, while the root's inbound edge status is `STATUS_ROUTE_UNSET` it returns `STATUS_ROUTE_SECURED` and computed hash, it means root is crashed and lost status, so evaluation restores the status for the root.
+    if outbounds exist and its not secured, then return that as the evaluated status.
+
+---
+##### part 5: ticking
+if caller url is not same as context url,
+    and caller sent the `inbounds`, then invert into `outbounds` and tick the status.
+    if in topology the outbounds doesn't exist, then return NOT_FOUND, if status is not `SECURED` it returns `MISMATCH`.
+    if secured, then ticks The `STATUS_ROUTE_UNSET` converts to `STATUS_ROUTE_SECURED` by the secureOutbound from the dependency.
+
+#### part 6: inbounds
+> not implemented
 
 ### `WhitelistCaller` handling function
 It receives the hmac from the caller and calls own manager's whitelist function.

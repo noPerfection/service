@@ -378,7 +378,7 @@ func (ext *Extension) Start() error {
 		goto errOccurred
 	}
 	if err = ext.Setup.Start(ext.mushroomURL); err != nil {
-		err = fmt.Errorf("handlers.Start: %w", err)
+		err = fmt.Errorf("Setup.Start: %w", err)
 		goto errOccurred
 	}
 
@@ -912,19 +912,24 @@ func (ext *Extension) Stop() error {
 
 	var stopErr error
 	if err := ext.stopIpcServices(); err != nil {
-		stopErr = joinStopErrors(stopErr, err)
+		stopErr = joinStopErrors(stopErr, fmt.Errorf("stopIpcServices: %w", err))
 	}
 	if ext.topologyHandler != nil {
 		if err := ext.topologyHandler.StopAllSpawnedProcesses(); err != nil {
-			stopErr = joinStopErrors(stopErr, err)
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("topologyHandler.StopAllSpawnedProcesses: %w", err))
 		}
 	}
 	if ext.topologyClient != nil {
 		_ = ext.topologyClient.Close()
 		ext.topologyClient = nil
 	}
-	if err := ext.manager.StopService(ext.mushroomURL.AsDereference().String()); err != nil {
-		stopErr = joinStopErrors(stopErr, err)
+	if ext.manager != nil {
+		if err := ext.manager.StopService(ext.mushroomURL.AsDereference().String()); err != nil {
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("manager.StopService: %w", err))
+		}
+	}
+	if err := ext.Setup.Close(); err != nil {
+		stopErr = joinStopErrors(stopErr, fmt.Errorf("Setup.Close: %w", err))
 	}
 	return stopErr
 }

@@ -691,7 +691,7 @@ func startForwardOutboundHandler(t *testing.T, handlerType protocolHandler.Handl
 	}))
 	require.NoError(t, handler.Start())
 	t.Cleanup(func() {
-		require.NoError(t, CloseViaControl(handler))
+		require.NoError(t, handler.Close())
 	})
 
 	return topologyConfig.IndependentHandler{
@@ -718,7 +718,7 @@ func startEchoOutboundHandler(t *testing.T, category string) topologyConfig.Inde
 	}))
 	require.NoError(t, handler.Start())
 	t.Cleanup(func() {
-		require.NoError(t, CloseViaControl(handler))
+		require.NoError(t, handler.Close())
 	})
 
 	return topologyConfig.IndependentHandler{
@@ -738,7 +738,7 @@ func startForwardPublisher(t *testing.T, serviceName string, category string, re
 	handler.SetMushroomURL(mushroomURL.String())
 	require.NoError(t, handler.Start())
 	t.Cleanup(func() {
-		require.NoError(t, CloseViaControl(handler))
+		require.NoError(t, handler.Close())
 	})
 
 	controlEndpoint := handlerControlEndpoint(handler)
@@ -770,6 +770,20 @@ func startForwardPublisher(t *testing.T, serviceName string, category string, re
 	}, broadcast
 }
 
+// startOutboundSubscribers drains outbound Receive clients so publisher forwards can read broadcasts.
+func startOutboundSubscribers(clients map[string]outboundClient) {
+	for _, client := range clients {
+		recv, ok := client.(protocolClient.ReceiveInterface)
+		if !ok {
+			continue
+		}
+		go func(r protocolClient.ReceiveInterface) {
+			for range r.Receive() {
+			}
+		}(recv)
+	}
+}
+
 func proxyForwardRequest(manager *ProxySetup, proxifiedCategory string, serviceName string, handlerCategory string) *ProxyRequest {
 	return &ProxyRequest{
 		Request: message.Request{
@@ -778,7 +792,7 @@ func proxyForwardRequest(manager *ProxySetup, proxifiedCategory string, serviceN
 		},
 		proxifiedHandler: proxifiedCategory,
 		outboundURL:      testOutboundURL(serviceName, handlerCategory),
-		manager:          manager,
+		handlersSetup:    manager,
 	}
 }
 
