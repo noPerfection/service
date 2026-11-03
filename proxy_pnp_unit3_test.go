@@ -12,6 +12,10 @@ step_3: crash scenarios with an established chain.
   proxy2_crash: reload topology (new proxy2 main port), stop proxy2 — forward fails; start replacement proxy2,
                 re-handshake on front, allow route — forward succeeds.
   front_proxy_crash: Stop/Start front proxy — forward fails (outbounds cleared); imitate chain handshake again — forward succeeds.
+
+
+Run:
+go test -count=1 -run TestPnPProxyUnit3 -v ./...
 */
 
 import (

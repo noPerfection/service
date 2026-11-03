@@ -12,6 +12,10 @@ step_2: start host main, allow the proxy route on the host — forward succeeds.
         forward fails until outbound credentials are refreshed (no re-handshake yet).
 step_3: re-handshake on the proxy, allow route on host again — forward succeeds.
 step_4: stop host main — forward fails again (dead or missing downstream).
+
+
+Run:
+go test -count=1 -run TestPnPProxyUnit2 -v ./...
 */
 
 import (

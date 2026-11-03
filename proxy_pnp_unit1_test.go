@@ -9,6 +9,9 @@ Purpose: proxy alone with no peer proxy or independent service (no real downstre
 step_1_proxy_not_started: request before Start() — client times out (no listener).
 step_2_after_start_local_hello: after Start(), local hello succeeds.
 step_3_after_start_forward_without_outbounds: forward fails — no outbound targets configured.
+
+Run:
+go test -count=1 -run TestPnPProxyUnit1 -v ./...
 */
 
 import (

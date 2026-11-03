@@ -11,6 +11,10 @@ proxy_lifecycle/start:
 
 independent_lifecycle/start:
   Same sequence for Independent with a local hello route (no proxy forwarding).
+
+
+Run:
+go test -count=1 -run TestServiceLifecycle -v ./...
 */
 
 import (
