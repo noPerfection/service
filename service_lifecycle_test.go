@@ -1,5 +1,18 @@
 package service
 
+/*
+TestServiceLifecycle is the foundation for the plug-and-play (PnP) unit tests in proxy_pnp_unit{1,2,3}_test.go.
+Those suites assume Proxy and Independent can Stop and Start cleanly in-process without wedging handlers or topology.
+
+Purpose: exercise Stop → Start for both service types on a shared topology JSON path (same pattern as PnP fixtures).
+
+proxy_lifecycle/start:
+  Start proxy, hello succeeds, Stop, hello times out (nothing listening), Start again, hello succeeds.
+
+independent_lifecycle/start:
+  Same sequence for Independent with a local hello route (no proxy forwarding).
+*/
+
 import (
 	"fmt"
 	"os"

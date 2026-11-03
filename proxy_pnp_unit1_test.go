@@ -1,5 +1,16 @@
 package service
 
+/*
+PnP unit 1 — standalone proxy (depends on TestServiceLifecycle in service_lifecycle_test.go).
+Each PnP unit builds on the previous one; unit 2 extends unit 1, unit 3 extends unit 2.
+
+Purpose: proxy alone with no peer proxy or independent service (no real downstream; only local routes).
+
+step_1_proxy_not_started: request before Start() — client times out (no listener).
+step_2_after_start_local_hello: after Start(), local hello succeeds.
+step_3_after_start_forward_without_outbounds: forward fails — no outbound targets configured.
+*/
+
 import (
 	"testing"
 

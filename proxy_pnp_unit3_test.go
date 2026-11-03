@@ -1,5 +1,19 @@
 package service
 
+/*
+PnP unit 3 — front proxy in a chain (depends on TestServiceLifecycle, unit 1, and unit 2).
+Only the front Proxy is started; independent and proxy2 are topology plus handlers (handshake imitation).
+
+Purpose: increment on unit 2 — front sits between client and an intermediary proxy2 that terminates the chain.
+
+step_1: forward to front fails (no outbound). Register host on front and imitate proxy2 handshake to front.
+step_2: allow front route on proxy2 main, start proxy2 — chain forward succeeds.
+step_3: crash scenarios with an established chain.
+  proxy2_crash: reload topology (new proxy2 main port), stop proxy2 — forward fails; start replacement proxy2,
+                re-handshake on front, allow route — forward succeeds.
+  front_proxy_crash: Stop/Start front proxy — forward fails (outbounds cleared); imitate chain handshake again — forward succeeds.
+*/
+
 import (
 	"fmt"
 	"strings"

@@ -1,5 +1,19 @@
 package service
 
+/*
+PnP unit 2 — proxy in front of an independent host (depends on TestServiceLifecycle and unit 1).
+Only the managed Proxy service is started; the independent is topology plus handlers (manual handshake imitation).
+
+Purpose: plug-and-play across Stop/Start and handshake — whitelist-caller, secure-outbounds, route allow on the host.
+Repeats stop/start of services to see what must be re-done for forwarding to work again.
+
+step_1: forward fails (no outbounds). Imitate independent manager handshake on the proxy (whitelist + secure-outbounds).
+step_2: start host main, allow the proxy route on the host — forward succeeds. Imitate host crash (rotate inbound HMAC);
+        forward fails until outbound credentials are refreshed (no re-handshake yet).
+step_3: re-handshake on the proxy, allow route on host again — forward succeeds.
+step_4: stop host main — forward fails again (dead or missing downstream).
+*/
+
 import (
 	"fmt"
 	"strings"
@@ -368,8 +382,8 @@ func TestPnPProxyUnit2ManagedForwardViaWhitelistAndSecureOutbounds(t *testing.T)
 		t.Logf("OK: forward failed as expected: %s", reply.ErrorMessage())
 	})
 
-	// step_4 runs before step_3: host main handler control cannot Start again after step_3 HandlerClose.
-	t.Run("step_4", func(t *testing.T) {
+	// step_3 runs before step_3: host main handler control cannot Start again after step_3 HandlerClose.
+	t.Run("step_3", func(t *testing.T) {
 		t.Log("Re-handshake on proxy (secure-outbounds overwrites outbound HMAC); host main still up from step_2.")
 		pnpImitateHostHandshakeOnProxy2(t, fixture, fixture.proxyMgr, fixture.proxy.manager.PublicKey())
 		require.NotEmpty(t, fixture.proxyRoutePub)
@@ -384,7 +398,7 @@ func TestPnPProxyUnit2ManagedForwardViaWhitelistAndSecureOutbounds(t *testing.T)
 		t.Logf("OK: forward replied %q after re-handshake.", msg)
 	})
 
-	t.Run("step_3", func(t *testing.T) {
+	t.Run("step_4", func(t *testing.T) {
 		stopHostMain()
 		t.Log("Host main stopped — proxy outbound still points at host main TCP endpoint.")
 
