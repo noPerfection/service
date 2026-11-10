@@ -478,7 +478,7 @@ Currently if handshake is working, its then does three or more things:
     but problem is secure outbounds locks, immediately secureoutbound connections locks it too.
     What we need to do is evaluate is itself a goroutine.
     then dependending on evaluate status, it gathers the secure outbound, secure outbound connections etc, and collectively
-    sends the SecureEdges as a goroutine.
+    sends the Secure(Inbound|Outbound)Edges as a goroutine.
 
 At the end it will have:
     a. probe service is running, internally it will lock it.
