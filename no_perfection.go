@@ -29,22 +29,6 @@ type (
 	Reply              = message.Reply
 )
 
-// Service can be Proxy, Independent, or Extension.
-type Service interface {
-	isService()
-	AsIndependent() (*Independent, bool)
-	AsProxy() (*Proxy, bool)
-	AsExtension() (*Extension, bool)
-	Start() error
-	Stop() error
-}
-
-var (
-	_ Service = (*Independent)(nil)
-	_ Service = (*Proxy)(nil)
-	_ Service = (*Extension)(nil)
-)
-
 const (
 	// Service types
 	IndependentType = topologyConfig.IndependentType
