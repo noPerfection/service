@@ -56,7 +56,6 @@ type ManagerInterface interface {
 // Manage this service from other parts.
 type NodeHandshake struct {
 	serviceURL       mushroom.TopologyURL
-	topology         *topology.Client
 	logger           *log.Logger
 	managerSelf      ManagerInterface
 	topologyContexts TopologyContexts
@@ -96,7 +95,7 @@ var errManagerConnectionBusy = errors.New("manager connection is busy")
 // New creates a manager for an independent service.
 // An optional secretKey may be provided; if given, the public key is derived from it.
 // If omitted, a fresh CURVE keypair is generated.
-func NewHandshake(serviceURL mushroom.TopologyURL, topology *topology.Client, managerSelf ManagerInterface) (*NodeHandshake, error) {
+func NewHandshake(serviceURL mushroom.TopologyURL, managerSelf ManagerInterface) (*NodeHandshake, error) {
 	if !serviceURL.IsHandlerExist() {
 		return nil, fmt.Errorf("serviceURL(%q) must include a handler category", serviceURL)
 	}
@@ -109,7 +108,6 @@ func NewHandshake(serviceURL mushroom.TopologyURL, topology *topology.Client, ma
 		handshakeInterval: defaultHandshakeInterval,
 		topologyContexts:  newTopologyContexts(),
 		publicKeys:        make(map[string]string),
-		topology:          topology,
 		managerSelf:       managerSelf,
 	}
 	h.publicKeys[serviceURL.As(mushroom.HANDLER).String()] = h.managerSelf.PublicKey()
@@ -187,7 +185,7 @@ func (h *NodeHandshake) setTopologyContext() error {
 		return fmt.Errorf("getRouteInbounds: %w", err)
 	}
 
-	depDerefs, err := getDepDereferences(h.serviceURL, h.managerSelf, h.topology)
+	depDerefs, err := getDepDereferences(h.serviceURL, h.managerSelf, h.managerSelf.getTopologyClient())
 	if err != nil {
 		return fmt.Errorf("getDepDereferences: %w", err)
 	}
@@ -425,7 +423,8 @@ func getEdgeItems(req message.RequestInterface, field string) (map[string]outbou
 }
 
 func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.ReplyInterface {
-	if m.topology == nil {
+	tp := m.managerSelf.getTopologyClient()
+	if tp == nil {
 		return req.Fail("topology is nil")
 	}
 	contextURL, callerURL, err := getServiceUrls(req)
@@ -441,7 +440,7 @@ func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.
 		return req.Fail("signature is required")
 	}
 
-	storedPublicKey, err := getPublicKeyFromConfig(callerURL.String(), m.topology)
+	storedPublicKey, err := getPublicKeyFromConfig(callerURL.String(), tp)
 	if err != nil {
 		return req.Fail(fmt.Sprintf("getPublicKeyFromConfig: %v", err))
 	}
@@ -938,7 +937,7 @@ func (m *NodeHandshake) setManagerClient(depStatus *ServiceStatus) error {
 	if depManagerEndpoint == (message.Endpoint{}) {
 		depServiceURL := depStatus.serviceURL.As(mushroom.SERVICE)
 
-		depServiceConfig, err := m.topology.Service(depServiceURL.AsDereference().String())
+		depServiceConfig, err := m.managerSelf.getTopologyClient().Service(depServiceURL.AsDereference().String())
 		if err != nil {
 			return fmt.Errorf("topology.Service(%q): %w", depServiceURL.AsDereference().String(), err)
 		}
@@ -2230,9 +2229,6 @@ func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus
 
 // Handshake waits for deps to become running and exchanges HMAC secrets.
 func (m *NodeHandshake) Handshake() error {
-	m.handshakeMu.Lock()
-	defer m.handshakeMu.Unlock()
-
 	for contextURL, deps := range m.topologyContexts {
 		for _, depStatus := range deps {
 			// if context is dependency, then context setter handshakes with it so skip here.

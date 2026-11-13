@@ -26,8 +26,6 @@ const (
 	Services                  = topology.Services
 	InprocTopologyServiceName = "inproc-topology"
 
-	defaultHandshakeInterval = 5 * time.Second
-
 	// WhitelistCaller is the manager route that lets a caller whitelist itself.
 	// It is intentionally excluded from RequireWhitelist enforcement.
 	WhitelistCaller     = "whitelist-caller"
@@ -121,7 +119,7 @@ type Manager struct {
 	outboundHmacSecrets            map[string]string
 	selfServiceName                string
 	logger                         *log.Logger
-pendingHandshakeInterval       time.Duration
+	pendingHandshakeInterval       time.Duration
 	pendingHandshakeRequestTimeout time.Duration
 }
 
@@ -166,7 +164,7 @@ func New(serviceURL mushroom.TopologyURL, managerEndpoint message.Endpoint, secr
 		pendingHandshakeInterval:       -1,
 		pendingHandshakeRequestTimeout: -1,
 	}
-	nodeHandshake, err := NewHandshake(serviceURL.New(config.ServiceManagerCategory), topology, h)
+	nodeHandshake, err := NewHandshake(serviceURL.New(config.ServiceManagerCategory), h)
 	if err != nil {
 		return nil, fmt.Errorf("NewHandshake: %w", err)
 	}

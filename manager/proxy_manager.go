@@ -333,7 +333,10 @@ func (m *ProxyManager) StopService(serviceName string) error {
 			}
 		}()
 
-		m.stopBackgroundHandshake()
+		if m.NodeHandshake != nil {
+			m.stopBackgroundHandshake()
+			m.topologyContexts = nil
+		}
 
 		if m.setup != nil {
 			if err := m.proxyHandlersRequest(handlers.CloseProxyHandlersCommand); err != nil && stopErr == nil {
@@ -686,6 +689,10 @@ func (m *ProxyManager) proxyManagerControlClient() (*protocolClient.Control, err
 // so this one is changed.
 // if its targeting to the manager, then acts as Manager. Otherwise forwards to the ProxySetup.
 func (m *ProxyManager) registerOutboundContext(inboundURL, outboundURL mushroom.TopologyURL, secret, outboundPublicKey string) (string, error) {
+	if err := m.ensureTopologyClient(); err != nil {
+		return "", fmt.Errorf("ensureTopologyClient: %w", err)
+	}
+
 	handlerCategory := inboundURL.HandlerLink().HandlerCategory()
 
 	outboundServiceConfig, err := m.topology.Service(outboundURL.As(mushroom.SERVICE).AsDereference().String())
@@ -744,7 +751,9 @@ func (m *ProxyManager) registerOutboundContext(inboundURL, outboundURL mushroom.
 	// any outbound of the manager or if the outbound itself is extension then available for the npac.
 	// if not manager but normal handler, and dependency that it outbounds is another proxy or an independent service then,
 	// it will create an outbound client for it.
-	if handlerCategory == config.ServiceManagerCategory || outboundServiceConfig.Type == topologyConfig.ExtensionType {
+	if handlerCategory == config.ServiceManagerCategory ||
+		outboundServiceConfig.Type == topologyConfig.ExtensionType ||
+		outboundServiceConfig.Type == topologyConfig.ProxyType {
 		autocontext := protocolClient.NewAutocontext()
 		if autocontext == nil {
 			return "", fmt.Errorf("failed to create npac autocontext")
@@ -1331,6 +1340,10 @@ func (m *ProxyManager) proxyHandlersRequest(command string) error {
 // If it failed to run, then return an error.
 // The url request is the main service to which this orchestra belongs too.
 func (m *ProxyManager) Start() error {
+	if err := m.ensureTopologyClient(); err != nil {
+		return fmt.Errorf("ensureTopologyClient: %w", err)
+	}
+
 	if !m.Interface.IsRouteExist(IsServiceRunning) {
 		if err := m.Interface.Route(IsServiceRunning, m.onIsServiceRunning); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, IsServiceRunning, err)
@@ -1411,7 +1424,7 @@ func (m *ProxyManager) Start() error {
 	m.Interface.Secure(m.secretKey)
 	zap.AuthDynamicAllow(handlerLink.String())
 
-	nodeHandshake, err := NewHandshake(handlerLink, m.topology, m)
+	nodeHandshake, err := NewHandshake(handlerLink, m)
 	if err != nil {
 		return fmt.Errorf("NewHandshake: %w", err)
 	}
@@ -1458,7 +1471,9 @@ func (m *ProxyManager) Start() error {
 	if err := m.Interface.Start(); err != nil {
 		return fmt.Errorf("handler.Start: %w", err)
 	}
-	m.NodeHandshake.Print()
+	if m.logger != nil {
+		m.NodeHandshake.Print()
+	}
 
 	m.running = true
 
