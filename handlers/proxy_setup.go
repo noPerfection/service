@@ -606,7 +606,10 @@ func (setup *ProxySetup) onCommands(req message.RequestInterface) message.ReplyI
 		return req.Fail(fmt.Sprintf("handler of %s category is nil", category))
 	}
 
-	commands := proxified.handler.Commands()
+	commands := make([]string, 0, len(proxified.routes))
+	for cmd := range proxified.routes {
+		commands = append(commands, cmd)
+	}
 	sort.Strings(commands)
 	return req.Ok(datatype.New().Set("commands", commands))
 }
