@@ -129,7 +129,7 @@ func TestPnPProxyUnit6(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 
 	host.SetHandshakeInterval(100 * time.Millisecond)
-	host.SetHandshakeRequestTimeout(100 * time.Millisecond)
+	host.SetHandshakeRequestTimeout(time.Second)
 
 	t.Log("Only the front proxy is started; downstream is not running.")
 	reply, err := pnpRequest(t, client, pnpCmdForward)

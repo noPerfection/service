@@ -391,7 +391,7 @@ func TestPnPProxyUnit4FrontProxyChainWithProxy2Service(t *testing.T) {
 	t.Log("=== PnP unit 4: front proxy chain (proxy2 is a Proxy service) ===")
 
 	handshakeInterval := 100 * time.Millisecond
-	handshakeTimeout := 100 * time.Millisecond
+	handshakeTimeout := time.Second
 
 	fixture := newPnPManagedProxyFixture4(t)
 

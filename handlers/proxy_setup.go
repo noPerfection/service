@@ -655,8 +655,8 @@ func (setup *ProxySetup) onRequireSecureHandler(req message.RequestInterface) me
 	}
 
 	if proxified.running {
-		if err := setup.stopProxyHandler(proxified); err != nil {
-			return req.Fail(fmt.Sprintf("setup.stopProxyHandler(%s): %v", category, err))
+		if err := setup.closeProxifiedHandler(proxified); err != nil {
+			return req.Fail(fmt.Sprintf("setup.closeProxifiedHandler(%s): %v", category, err))
 		}
 	}
 	proxified.handler.Secure(proxified.handlerSecret)
@@ -942,6 +942,19 @@ func (setup *ProxySetup) stopProxyHandler(proxified *ProxifiedHandler) error {
 	if proxified == nil || proxified.handler == nil {
 		return fmt.Errorf("No proxified handler was set, please call %s command to set it first", SetProxyHandlerCommand)
 	}
+	if err := setup.closeProxifiedHandler(proxified); err != nil {
+		return err
+	}
+	if err := closeOutboundClients(proxified.outboundClients); err != nil {
+		return fmt.Errorf("outbound clients Close: %v", err)
+	}
+	proxified.outboundClients = nil
+
+	return nil
+}
+
+// closeProxifiedHandler stops only the proxified handler; outbound clients are kept.
+func (setup *ProxySetup) closeProxifiedHandler(proxified *ProxifiedHandler) error {
 	if !proxified.running {
 		return fmt.Errorf("proxified handler is not running")
 	}
@@ -949,10 +962,6 @@ func (setup *ProxySetup) stopProxyHandler(proxified *ProxifiedHandler) error {
 		return fmt.Errorf("proxified handler Close: %v", err)
 	}
 	proxified.wasStarted = false
-	if err := closeOutboundClients(proxified.outboundClients); err != nil {
-		return fmt.Errorf("outbound clients Close: %v", err)
-	}
-	proxified.outboundClients = nil
 	proxified.running = false
 
 	return nil

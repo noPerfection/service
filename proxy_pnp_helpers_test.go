@@ -1,4 +1,4 @@
-// Shared plug-and-play (PnP) helpers for proxy_pnp_unit{1,2,3,4,5,6,7}_test.go and pnp_chain_test.go.
+// Shared plug-and-play (PnP) helpers for proxy_pnp_unit{1..10}_test.go and pnp_chain_test.go.
 package service
 
 import (

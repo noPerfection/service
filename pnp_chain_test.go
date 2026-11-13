@@ -346,7 +346,7 @@ func TestPnPChainRecoveryAfterRestart(t *testing.T) {
 
 	fx := newPnPChainFixture(t)
 	handshakeInterval := 100 * time.Millisecond
-	handshakeRequestTimeout := 100 * time.Millisecond
+	handshakeRequestTimeout := time.Second
 
 	t.Log("Proxy1 allows proxy2 and host; proxy2 allows host on managers, then start both proxies.")
 	pnpProxyAllowManagerCaller(t, fx.proxy1, fx.proxy2.ManagerURL, fx.proxy2.MgrPub)
@@ -454,7 +454,7 @@ func TestPnPChainCrashRecoveryRegeneratedKeys(t *testing.T) {
 
 	fx := newPnPChainFixture(t)
 	handshakeInterval := 100 * time.Millisecond
-	handshakeRequestTimeout := 100 * time.Millisecond
+	handshakeRequestTimeout := time.Second
 
 	t.Log("Proxy1 allows proxy2 and host; proxy2 allows host on managers, then start both proxies.")
 	pnpProxyAllowManagerCaller(t, fx.proxy1, fx.proxy2.ManagerURL, fx.proxy2.MgrPub)

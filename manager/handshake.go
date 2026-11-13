@@ -327,6 +327,7 @@ func (m *NodeHandshake) stopBackgroundHandshake() {
 	m.handshakeStop = nil
 	m.handshakeDone.Wait()
 	m.handshakeBackgroundOnce = sync.Once{}
+	m.topologyContexts.closeManagerClients()
 	m.topologyContexts = newTopologyContexts() // clear out the topology context as well.
 }
 
@@ -902,11 +903,6 @@ func (m *NodeHandshake) allowCaller(depStatus *ServiceStatus) error {
 			if m.publicKeys[depStatus.serviceURL.String()] != pubKey {
 				m.publicKeys[depStatus.serviceURL.String()] = pubKey
 
-				if depStatus.managerCon.client != nil {
-					if err := depStatus.managerCon.client.Close(); err != nil {
-						return fmt.Errorf("managerCon.client.Close: %w", err)
-					}
-				}
 				if err := m.setManagerClient(depStatus); err != nil {
 					return fmt.Errorf("setManagerClient: %w", err)
 				}
@@ -964,6 +960,9 @@ func (m *NodeHandshake) setManagerClient(depStatus *ServiceStatus) error {
 		}
 	}
 
+	if depStatus.managerCon.client != nil {
+		_ = depStatus.managerCon.client.Close()
+	}
 	depStatus.managerCon.client = node
 
 	return nil
@@ -2235,6 +2234,9 @@ func (m *NodeHandshake) Handshake() error {
 
 			if !depStatus.managerCon.lockGoroutine {
 				if depStatus.managerCon.halt {
+					if depStatus.managerCon.client != nil {
+						_ = depStatus.managerCon.client.Close()
+					}
 					depStatus.managerCon = nil
 					continue
 				}

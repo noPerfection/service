@@ -137,6 +137,18 @@ func newTopologyContexts() TopologyContexts {
 	return make(TopologyContexts)
 }
 
+// closeManagerClients closes every dependency manager client held by the contexts.
+func (contexts TopologyContexts) closeManagerClients() {
+	for _, deps := range contexts {
+		for _, depStatus := range deps {
+			if depStatus == nil || depStatus.managerCon == nil || depStatus.managerCon.client == nil {
+				continue
+			}
+			_ = depStatus.managerCon.client.Close()
+		}
+	}
+}
+
 // isHandshakeable reports whether this context should handshake the dependency.
 //
 // A dependency that only has outbounds is skipped. Those routes are inbounds for

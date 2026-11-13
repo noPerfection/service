@@ -295,10 +295,12 @@ func (m *ProxyManager) StopService(serviceName string) error {
 			if err := m.proxyHandlersRequest(handlers.CloseProxyHandlersCommand); err != nil && stopErr == nil {
 				stopErr = err
 			}
+			m.setupMu.Lock()
 			if err := m.setup.Close(); err != nil && stopErr == nil {
 				stopErr = fmt.Errorf("proxyHandlersClient.Close: %w", err)
 			}
 			m.setup = nil
+			m.setupMu.Unlock()
 		}
 		if m.topology != nil {
 			if err := m.topology.Close(); err != nil && stopErr == nil {
@@ -662,10 +664,6 @@ func (m *ProxyManager) forwardProxyHandlerRequest(req message.RequestInterface, 
 			return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 		}
 	}
-	if err := m.ensureProxyHandlersClient(); err != nil {
-		return req.Fail(err.Error())
-	}
-
 	reply, err := m.proxySetupRoundTrip(&message.Request{
 		Command:    command,
 		Parameters: req.RouteParameters(),
@@ -705,8 +703,10 @@ func (m *ProxyManager) proxySetupRoundTrip(req *message.Request) (message.ReplyI
 	m.setupMu.Lock()
 	defer m.setupMu.Unlock()
 
-	if err := m.ensureProxyHandlersClient(); err != nil {
-		return nil, err
+	// The client is created only by Start/StartService. Recreating it after StopService would
+	// send to a closing proxy setup, and its late reply would be read by the next request.
+	if m.setup == nil {
+		return nil, fmt.Errorf("proxySetup(%q): proxy service %q is not running", req.Command, m.serviceName)
 	}
 	if err := m.setup.Send(req); err != nil {
 		return nil, fmt.Errorf("proxySetup.Send(%q): %w", req.Command, err)
@@ -907,27 +907,27 @@ func (m *ProxyManager) Start() error {
 		}
 	}
 	if !m.Interface.IsRouteExist(WhitelistCaller) {
-		if err := m.Interface.Route(WhitelistCaller, m.NodeHandshake.onWhitelistCaller); err != nil {
+		if err := m.Interface.Route(WhitelistCaller, m.handshakeRoute((*NodeHandshake).onWhitelistCaller)); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, WhitelistCaller, err)
 		}
 	}
 	if !m.Interface.IsRouteExist(EvaluateStatus) {
-		if err := m.Interface.Route(EvaluateStatus, m.NodeHandshake.onEvaluateStatus); err != nil {
+		if err := m.Interface.Route(EvaluateStatus, m.handshakeRoute((*NodeHandshake).onEvaluateStatus)); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, EvaluateStatus, err)
 		}
 	}
 	if !m.Interface.IsRouteExist(SecureOutbounds) {
-		if err := m.Interface.Route(SecureOutbounds, m.NodeHandshake.onSecureOutbounds); err != nil {
+		if err := m.Interface.Route(SecureOutbounds, m.handshakeRoute((*NodeHandshake).onSecureOutbounds)); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, SecureOutbounds, err)
 		}
 	}
 	if !m.Interface.IsRouteExist(SecureOutboundCon) {
-		if err := m.Interface.Route(SecureOutboundCon, m.NodeHandshake.onSecureOutboundCon); err != nil {
+		if err := m.Interface.Route(SecureOutboundCon, m.handshakeRoute((*NodeHandshake).onSecureOutboundCon)); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, SecureOutboundCon, err)
 		}
 	}
 	if !m.Interface.IsRouteExist(SecureInboundCon) {
-		if err := m.Interface.Route(SecureInboundCon, m.NodeHandshake.onSecureInboundCon); err != nil {
+		if err := m.Interface.Route(SecureInboundCon, m.handshakeRoute((*NodeHandshake).onSecureInboundCon)); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, SecureInboundCon, err)
 		}
 	}
@@ -945,4 +945,12 @@ func (m *ProxyManager) Start() error {
 	m.running = true
 
 	return nil
+}
+
+// handshakeRoute dispatches to the current NodeHandshake. Start creates a new one on every start
+// while routes are registered only once, so binding the method value would keep the first instance.
+func (m *ProxyManager) handshakeRoute(handle func(*NodeHandshake, message.RequestInterface) message.ReplyInterface) func(message.RequestInterface) message.ReplyInterface {
+	return func(req message.RequestInterface) message.ReplyInterface {
+		return handle(m.NodeHandshake, req)
+	}
 }

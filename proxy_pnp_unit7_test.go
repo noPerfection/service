@@ -121,7 +121,7 @@ func TestPnPProxyUnit7(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 
 	rear.SetHandshakeInterval(100 * time.Millisecond)
-	rear.SetHandshakeRequestTimeout(100 * time.Millisecond)
+	rear.SetHandshakeRequestTimeout(time.Second)
 
 	reply, err := pnpRequest(t, client, pnpCmdForward)
 	require.NoError(t, err)

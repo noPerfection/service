@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
 	"github.com/noPerfection/service/mushroom"
+	"github.com/noPerfection/service/zap"
 	"github.com/noPerfection/topology"
 	topologyConfig "github.com/noPerfection/topology/config"
 	"github.com/stretchr/testify/require"
@@ -95,6 +97,9 @@ func topologyProbeUnavailable(err error) bool {
 
 func closeTopologyHandler(t *testing.T) {
 	t.Helper()
+
+	// ZAP is process-wide and its topology client would keep pointing at the closed handler.
+	zap.Stop()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -1102,7 +1107,16 @@ func protocolEndpoint(t *testing.T, name string, protocol string) message.Endpoi
 	case "ipc":
 		return message.NewEndpoint("tmp/"+testEndpointID(t, name), 0)
 	case "tcp":
-		return message.NewEndpoint("localhost", 8000+testEndpointSeq.Add(1))
+		// Ports held by other programs on the machine are skipped; services bind on all interfaces.
+		for {
+			port := 8000 + testEndpointSeq.Add(1)
+			listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+			if err != nil {
+				continue
+			}
+			_ = listener.Close()
+			return message.NewEndpoint("localhost", port)
+		}
 	default:
 		t.Fatalf("unknown protocol %q", protocol)
 		return message.Endpoint{}

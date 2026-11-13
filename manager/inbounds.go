@@ -62,21 +62,13 @@ func (m *ProxyManager) getHandlerCommands(category string) ([]string, error) {
 		return commands, nil
 	}
 
-	if err := m.ensureProxyHandlersClient(); err != nil {
-		return nil, err
-	}
-
-	if err := m.setup.Send(&message.Request{
+	reply, err := m.proxySetupRoundTrip(&message.Request{
 		Command: handlers.CommandsCommand,
 		Parameters: datatype.New().
 			Set("category", category),
-	}); err != nil {
-		return nil, fmt.Errorf("proxyHandlersClient.Send(%q): %w", handlers.CommandsCommand, err)
-	}
-
-	reply := <-m.setup.Receive()
-	if reply == nil {
-		return nil, fmt.Errorf("proxyHandlersClient.Receive(%q): no reply", handlers.CommandsCommand)
+	})
+	if err != nil {
+		return nil, err
 	}
 	if !reply.IsOK() {
 		return nil, fmt.Errorf("proxyHandlersClient.Receive(%q): %s", handlers.CommandsCommand, reply.ErrorMessage())
