@@ -40,11 +40,12 @@ func newPnPProxyFixture1(t *testing.T) *pnpProxyFixture1 {
 	proxy.SetOutboundRequestOptions(pnpClientTimeout, pnpClientAttempt)
 	configPath := testConfigPath(t)
 	requireTopologyFilepath(t, proxy, configPath)
+	hostModuleURL := lifecycleHostModuleURL(t)
 
 	require.NoError(t, proxy.SetServiceConfig(Config{
 		Type:      ProxyType,
 		Name:      proxyName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Handlers: []Handler{
 			ProxyHandler{
 				IndependentHandler: IndependentHandler{

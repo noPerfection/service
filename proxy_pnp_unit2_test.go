@@ -4,7 +4,8 @@ package service
 PnP unit 2 — proxy in front of an independent host (depends on TestServiceLifecycle and unit 1).
 Only the managed Proxy service is started; the independent is topology plus handlers (manual handshake imitation).
 
-Purpose: plug-and-play across Stop/Start and handshake — whitelist-caller, secure-outbounds, route allow on the host.
+Purpose: Proxy acts as a front line of the independent service.
+plug-and-play across Stop/Start and handshake — whitelist-caller, secure-outbounds, route allow on the host.
 Repeats stop/start of services to see what must be re-done for forwarding to work again.
 
 step_1: forward fails (no outbounds). Imitate independent manager handshake on the proxy (whitelist + secure-outbounds).
@@ -68,7 +69,7 @@ func pnpRouteURL(t *testing.T, serviceName, category, command string) mushroom.T
 }
 
 // pnpHostManagerClient imitates the host independent manager talking to the proxy manager handler.
-func pnpHostManagerClient(t *testing.T, endpoint message.Endpoint, proxyMgrPub, hostMgrSec, hmacSecret, whitelistedCmd string) *protocolClient.SyncReplierClient {
+func pnpHostManagerClient(t *testing.T, endpoint message.Endpoint, proxyMgrPub, hostMgrSec, hmacSecret string, whitelistedCmds ...string) *protocolClient.SyncReplierClient {
 	t.Helper()
 	client, err := protocolClient.NewSyncReplier(endpoint.Id, endpoint.Port)
 	require.NoError(t, err)
@@ -76,33 +77,49 @@ func pnpHostManagerClient(t *testing.T, endpoint message.Endpoint, proxyMgrPub, 
 	client.Secure(hostMgrSec)
 	client.Timeout(2 * time.Second)
 	client.Attempt(1)
-	if whitelistedCmd != "" && hmacSecret != "" {
-		require.NoError(t, client.Whitelist(whitelistedCmd, hmacSecret))
+	if hmacSecret != "" {
+		for _, cmd := range whitelistedCmds {
+			if cmd == "" {
+				continue
+			}
+			require.NoError(t, client.Whitelist(cmd, hmacSecret))
+		}
 	}
 	return client
 }
 
-func pnpSendSignedWhitelistCaller(t *testing.T, hostMgrSec string, hostManagerURL mushroom.TopologyURL, proxyManagerEP message.Endpoint, proxyMgrPub, hmacSecret string) {
+func pnpRequestSignedWhitelistCaller(
+	t *testing.T,
+	callerMgrSec string,
+	callerManagerURL mushroom.TopologyURL,
+	hmacSecret string,
+	client *protocolClient.SyncReplierClient,
+) {
 	t.Helper()
+	require.NotNil(t, client, "manager client required for WhitelistCaller")
 	params := datatype.New().
-		Set("context-url", hostManagerURL.String()).
-		Set("service-url", hostManagerURL.String()).
+		Set("context-url", callerManagerURL.String()).
+		Set("service-url", callerManagerURL.String()).
 		Set("hmac-secret", hmacSecret)
 	msg := &message.Request{Command: manager.WhitelistCaller, Parameters: params}
-	signature, err := message.Sign(msg.String(), hostMgrSec)
+	signature, err := message.Sign(msg.String(), callerMgrSec)
 	require.NoError(t, err)
 	params.Set("signature", signature)
-
-	client := pnpHostManagerClient(t, proxyManagerEP, proxyMgrPub, hostMgrSec, "", "")
-	defer func() { _ = client.Close() }()
 
 	reply, err := client.Request(msg)
 	require.NoError(t, err)
 	require.True(t, reply.IsOK(), reply.ErrorMessage())
 }
 
-func pnpSendSecureOutbounds(t *testing.T, hostMgrSec string, hostManagerURL mushroom.TopologyURL, proxyManagerEP message.Endpoint, proxyMgrPub string, proxyForwardURL, hostForwardURL mushroom.TopologyURL, hostMainPub, hmacSecret string) string {
+func pnpRequestSecureOutbounds(
+	t *testing.T,
+	callerManagerURL mushroom.TopologyURL,
+	proxyForwardURL, hostForwardURL mushroom.TopologyURL,
+	hostMainPub, hmacSecret string,
+	client *protocolClient.SyncReplierClient,
+) string {
 	t.Helper()
+	require.NotNil(t, client, "manager client required for SecureOutbounds")
 	routeKey := proxyForwardURL.String()
 	items := datatype.New().Set(routeKey, datatype.New().
 		Set("public-key", hostMainPub).
@@ -113,13 +130,10 @@ func pnpSendSecureOutbounds(t *testing.T, hostMgrSec string, hostManagerURL mush
 	msg := &message.Request{
 		Command: manager.SecureOutbounds,
 		Parameters: datatype.New().
-			Set("context-url", hostManagerURL.String()).
-			Set("service-url", hostManagerURL.String()).
+			Set("context-url", callerManagerURL.String()).
+			Set("service-url", callerManagerURL.String()).
 			Set("outbounds", items),
 	}
-
-	client := pnpHostManagerClient(t, proxyManagerEP, proxyMgrPub, hostMgrSec, hmacSecret, manager.SecureOutbounds)
-	defer func() { _ = client.Close() }()
 
 	reply, err := client.Request(msg)
 	require.NoError(t, err)
@@ -189,9 +203,13 @@ func pnpImitateHostHandshakeOnProxy2(t *testing.T, fx *pnpManagedFixture2, proxy
 	t.Helper()
 	hostForwardURL := pnpRouteURL(t, fx.hostName, DefaultHandlerCategory, pnpCmdForward)
 	t.Log("Imitate host manager: WhitelistCaller on proxy manager.")
-	pnpSendSignedWhitelistCaller(t, fx.hostMgrSec, fx.hostManagerURL, proxyMgrEP, proxyMgrPub, fx.hmacSecret)
+	whitelistClient := pnpHostManagerClient(t, proxyMgrEP, proxyMgrPub, fx.hostMgrSec, "", "")
+	defer func() { _ = whitelistClient.Close() }()
+	pnpRequestSignedWhitelistCaller(t, fx.hostMgrSec, fx.hostManagerURL, fx.hmacSecret, whitelistClient)
 	t.Log("Imitate host manager: SecureOutbounds (proxy forward route → host main).")
-	fx.proxyRoutePub = pnpSendSecureOutbounds(t, fx.hostMgrSec, fx.hostManagerURL, proxyMgrEP, proxyMgrPub, fx.proxyForwardURL, hostForwardURL, fx.hostMainPub, fx.hmacSecret)
+	secureOutClient := pnpHostManagerClient(t, proxyMgrEP, proxyMgrPub, fx.hostMgrSec, fx.hmacSecret, manager.SecureOutbounds)
+	defer func() { _ = secureOutClient.Close() }()
+	fx.proxyRoutePub = pnpRequestSecureOutbounds(t, fx.hostManagerURL, fx.proxyForwardURL, hostForwardURL, fx.hostMainPub, fx.hmacSecret, secureOutClient)
 }
 
 func newPnPManagedProxyFixture2(t *testing.T) *pnpManagedFixture2 {
@@ -212,13 +230,14 @@ func newPnPManagedProxyFixture2(t *testing.T) *pnpManagedFixture2 {
 	require.NoError(t, err)
 
 	configPath := testConfigPath(t)
+	hostModuleURL := lifecycleHostModuleURL(t)
 	appConfig, err := topologyConfig.Load(configPath)
 	require.NoError(t, err)
 
 	hostService := topologyConfig.Service{
 		Type:      topologyConfig.IndependentType,
 		Name:      hostName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Parameters: datatype.New().
 			Set(manager.ManagerPublicKeyParam, hostMgrPub).
 			Set(ManagerSecretKeyParameter, hostMgrSec),
@@ -242,7 +261,7 @@ func newPnPManagedProxyFixture2(t *testing.T) *pnpManagedFixture2 {
 	proxyStub := topologyConfig.Service{
 		Type:      topologyConfig.ProxyType,
 		Name:      proxyName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Handlers: []topologyConfig.Handler{
 			topologyConfig.ProxyHandler{
 				IndependentHandler: topologyConfig.IndependentHandler{
@@ -267,7 +286,7 @@ func newPnPManagedProxyFixture2(t *testing.T) *pnpManagedFixture2 {
 	require.NoError(t, proxy.SetServiceConfig(Config{
 		Type:      ProxyType,
 		Name:      proxyName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Handlers: []Handler{
 			ProxyHandler{
 				IndependentHandler: IndependentHandler{

@@ -4,7 +4,7 @@ package service
 PnP unit 3 — front proxy in a chain (depends on TestServiceLifecycle, unit 1, and unit 2).
 Only the front Proxy is started; independent and proxy2 are topology plus handlers (handshake imitation).
 
-Purpose: increment on unit 2 — front sits between client and an intermediary proxy2 that terminates the chain.
+Purpose: increment on unit 2 — twp proxies, front and intermediary proxy2 that terminates the chain.
 
 step_1: forward to front fails (no outbound). Register host on front and imitate proxy2 handshake to front.
 step_2: allow front route on proxy2 main, start proxy2 — chain forward succeeds.
@@ -13,14 +13,12 @@ step_3: crash scenarios with an established chain.
                 re-handshake on front, allow route — forward succeeds.
   front_proxy_crash: Stop/Start front proxy — forward fails (outbounds cleared); imitate chain handshake again — forward succeeds.
 
-
 Run:
 go test -count=1 -run TestPnPProxyUnit3 -v ./...
 */
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -57,44 +55,21 @@ type pnpManagedFixture3 struct {
 	proxy2ForwardURL mushroom.TopologyURL
 	hmacSecret       string
 	frontRoutePub    string
+	hostModuleURL    string
 }
 
 func pnpSendSignedWhitelistCallerFrom(t *testing.T, callerMgrSec string, callerManagerURL mushroom.TopologyURL, proxyManagerEP message.Endpoint, proxyMgrPub, hmacSecret string) {
 	t.Helper()
-	pnpSendSignedWhitelistCaller(t, callerMgrSec, callerManagerURL, proxyManagerEP, proxyMgrPub, hmacSecret)
+	client := pnpHostManagerClient(t, proxyManagerEP, proxyMgrPub, callerMgrSec, "", "")
+	defer func() { _ = client.Close() }()
+	pnpRequestSignedWhitelistCaller(t, callerMgrSec, callerManagerURL, hmacSecret, client)
 }
 
 func pnpSendSecureOutboundsFrom(t *testing.T, callerMgrSec string, callerManagerURL mushroom.TopologyURL, proxyManagerEP message.Endpoint, proxyMgrPub string, sourceURL, targetURL mushroom.TopologyURL, targetMainPub, hmacSecret string) string {
 	t.Helper()
-	routeKey := sourceURL.String()
-	items := datatype.New().Set(routeKey, datatype.New().
-		Set("public-key", targetMainPub).
-		Set("hmac", hmacSecret).
-		Set("source-url", sourceURL.String()).
-		Set("target-url", targetURL.String()))
-
-	msg := &message.Request{
-		Command: manager.SecureOutbounds,
-		Parameters: datatype.New().
-			Set("context-url", callerManagerURL.String()).
-			Set("service-url", callerManagerURL.String()).
-			Set("outbounds", items),
-	}
-
 	client := pnpHostManagerClient(t, proxyManagerEP, proxyMgrPub, callerMgrSec, hmacSecret, manager.SecureOutbounds)
 	defer func() { _ = client.Close() }()
-
-	reply, err := client.Request(msg)
-	require.NoError(t, err)
-	require.True(t, reply.IsOK(), reply.ErrorMessage())
-
-	rawKeys, err := reply.ReplyParameters().NestedValue("outbound-route-public-keys")
-	require.NoError(t, err)
-	routeKeys := map[string]string{}
-	require.NoError(t, rawKeys.Interface(&routeKeys))
-	routePub, ok := routeKeys[routeKey]
-	require.True(t, ok, "missing route public key for %s", routeKey)
-	return routePub
+	return pnpRequestSecureOutbounds(t, callerManagerURL, sourceURL, targetURL, targetMainPub, hmacSecret, client)
 }
 
 func pnpImitateIndependentWhitelistOnFront(t *testing.T, fx *pnpManagedFixture3, proxyMgrEP message.Endpoint, proxyMgrPub string) {
@@ -178,13 +153,14 @@ func newPnPManagedProxyFixture3(t *testing.T) *pnpManagedFixture3 {
 	require.NoError(t, err)
 
 	configPath := testConfigPath(t)
+	hostModuleURL := lifecycleHostModuleURL(t)
 	appConfig, err := topologyConfig.Load(configPath)
 	require.NoError(t, err)
 
 	hostService := topologyConfig.Service{
 		Type:      topologyConfig.IndependentType,
 		Name:      hostName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Parameters: datatype.New().
 			Set(manager.ManagerPublicKeyParam, hostMgrPub).
 			Set(ManagerSecretKeyParameter, hostMgrSec),
@@ -212,7 +188,7 @@ func newPnPManagedProxyFixture3(t *testing.T) *pnpManagedFixture3 {
 	frontStub := topologyConfig.Service{
 		Type:      topologyConfig.ProxyType,
 		Name:      frontName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Handlers: []topologyConfig.Handler{
 			topologyConfig.ProxyHandler{
 				IndependentHandler: topologyConfig.IndependentHandler{
@@ -226,7 +202,7 @@ func newPnPManagedProxyFixture3(t *testing.T) *pnpManagedFixture3 {
 	proxy2Stub := topologyConfig.Service{
 		Type:      topologyConfig.ProxyType,
 		Name:      proxy2Name,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Parameters: datatype.New().
 			Set(manager.ManagerPublicKeyParam, proxy2MgrPub).
 			Set(ManagerSecretKeyParameter, proxy2MgrSec),
@@ -260,7 +236,7 @@ func newPnPManagedProxyFixture3(t *testing.T) *pnpManagedFixture3 {
 	require.NoError(t, proxy.SetServiceConfig(Config{
 		Type:      ProxyType,
 		Name:      frontName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: hostModuleURL,
 		Handlers: []Handler{
 			ProxyHandler{
 				IndependentHandler: IndependentHandler{
@@ -328,17 +304,8 @@ func newPnPManagedProxyFixture3(t *testing.T) *pnpManagedFixture3 {
 		frontForwardURL:  frontForwardURL,
 		proxy2ForwardURL: proxy2ForwardURL,
 		hmacSecret:       hmacSecret,
+		hostModuleURL:    hostModuleURL,
 	}
-}
-
-func requirePnPForwardRouteNotReady(t *testing.T, errMsg string) {
-	t.Helper()
-	lower := strings.ToLower(errMsg)
-	require.True(t,
-		strings.Contains(lower, "not found") ||
-			strings.Contains(lower, "unsupported outbound") ||
-			strings.Contains(lower, "no outbounds"),
-		"expected forward route/outbound not ready, got: %s", errMsg)
 }
 
 func TestPnPProxyUnit3FrontProxyChain(t *testing.T) {
@@ -357,7 +324,7 @@ func TestPnPProxyUnit3FrontProxyChain(t *testing.T) {
 		reply, err := pnpRequest(t, client, pnpCmdForward)
 		require.NoError(t, err)
 		require.False(t, reply.IsOK())
-		requirePnPForwardRouteNotReady(t, reply.ErrorMessage())
+		requirePnPForwardReplyNoOutbounds(t, reply)
 		t.Logf("OK: %s", reply.ErrorMessage())
 
 		pnpImitateIndependentWhitelistOnFront(t, fixture, fixture.proxyMgr, fixture.proxy.manager.PublicKey())
@@ -367,7 +334,6 @@ func TestPnPProxyUnit3FrontProxyChain(t *testing.T) {
 
 	proxy2Handler := pnpNewProxy2ChainHandler(t, fixture.proxy2Name, fixture.proxy2Main, fixture.proxy2MainSec)
 	t.Cleanup(func() {
-		fmt.Printf("cleanup proxy2Handler closing\n\n\n")
 		pnpStopHandler(t, proxy2Handler)
 	})
 
@@ -444,7 +410,7 @@ func TestPnPProxyUnit3FrontProxyChain(t *testing.T) {
 			reply, err := pnpRequest(t, client, pnpCmdForward)
 			require.NoError(t, err)
 			require.False(t, reply.IsOK())
-			requirePnPForwardRouteNotReady(t, reply.ErrorMessage())
+			requirePnPForwardReplyNoOutbounds(t, reply)
 			t.Logf("OK: %s", reply.ErrorMessage())
 
 			t.Log("Chain handshake on front; proxy2 main still up but inbound not synced → timeout.")

@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/noPerfection/datatype"
-	protocolClient "github.com/noPerfection/protocol/client"
-	protocolHandler "github.com/noPerfection/protocol/handler"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
 	"github.com/noPerfection/service/mushroom"
@@ -115,20 +113,16 @@ func closeTopologyHandler(t *testing.T) {
 			return
 		}
 
-		controlEndpoint := protocolHandler.NewInternalControlEndpoint(topology.HandlerEndpoint())
-		controlClient, err := protocolClient.NewSyncReplier(controlEndpoint.Id, controlEndpoint.Port)
+		topologyClient, err := topology.NewClient()
 		if err != nil {
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
-		controlClient.Timeout(500 * time.Millisecond)
-		controlClient.Attempt(1)
-		reply, err := controlClient.Request(&message.Request{
-			Command:    protocolHandler.HandlerStop,
-			Parameters: datatype.New(),
-		})
-		_ = controlClient.Close()
-		if err != nil || !reply.IsOK() {
+		topologyClient.Timeout(500 * time.Millisecond)
+		topologyClient.Attempt(1)
+		closeErr := topologyClient.CloseTopologyHandler()
+		_ = topologyClient.Close()
+		if closeErr != nil {
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}

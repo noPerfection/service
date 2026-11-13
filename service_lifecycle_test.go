@@ -4,7 +4,8 @@ package service
 TestServiceLifecycle is the foundation for the plug-and-play (PnP) unit tests in proxy_pnp_unit{1,2,3}_test.go.
 Those suites assume Proxy and Independent can Stop and Start cleanly in-process without wedging handlers or topology.
 
-Purpose: exercise Stop → Start for both service types on a shared topology JSON path (same pattern as PnP fixtures).
+Purpose: exercise Stop → Start for independent and proxy service types on a shared topology JSON path
+(same pattern as PnP fixtures).
 
 proxy_lifecycle/start:
   Start proxy, hello succeeds, Stop, hello times out (nothing listening), Start again, hello succeeds.
@@ -58,7 +59,7 @@ func newLifecycleProxy(t *testing.T, configPath string) (*Proxy, message.Endpoin
 	require.NoError(t, proxy.SetServiceConfig(Config{
 		Type:      ProxyType,
 		Name:      proxyName,
-		ModuleUrl: DefaultModuleUrl,
+		ModuleUrl: lifecycleHostModuleURL(t),
 		Handlers: []Handler{
 			ProxyHandler{
 				IndependentHandler: IndependentHandler{
@@ -157,7 +158,6 @@ func TestServiceLifecycle(t *testing.T) {
 		var started bool
 		t.Cleanup(func() {
 			if started {
-				fmt.Printf("Stopping independent in cleanup\n")
 				_ = independent.Stop()
 			}
 		})
@@ -175,9 +175,7 @@ func TestServiceLifecycle(t *testing.T) {
 		require.Equal(t, "hello world", msg)
 		_ = client.Close()
 
-		fmt.Printf("Stopping independent\n")
 		require.NoError(t, independent.Stop())
-		fmt.Printf("Independent stopped\n\n")
 
 		clientAfterStop := pnpProxyClient(t, mainEndpoint, pnpPreStartTimeout)
 		_, err = pnpRequest(t, clientAfterStop, pnpCmdHello)
