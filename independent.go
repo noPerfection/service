@@ -326,6 +326,7 @@ func (independent *Independent) Start() error {
 	var serviceLink string
 	var tp topology.TopologyInterface
 	var npacAnyContextPushed bool
+	var handlersStarted bool
 
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
@@ -429,6 +430,7 @@ func (independent *Independent) Start() error {
 		err = fmt.Errorf("Setup.Start: %w", err)
 		goto errOccurred
 	}
+	handlersStarted = true
 
 	independent.blocker = &sync.WaitGroup{}
 	independent.blocker.Add(1)
@@ -493,7 +495,6 @@ func (independent *Independent) Start() error {
 		err = fmt.Errorf("registerOutbounds: %w", err)
 		goto errOccurred
 	}
-
 	if err = independent.manager.Handshake(); err != nil {
 		err = fmt.Errorf("manager.Handshake: %w", err)
 		goto errOccurred
@@ -513,6 +514,11 @@ errOccurred:
 			closeErr := independent.manager.StopService(independent.dereference())
 			if closeErr != nil {
 				err = fmt.Errorf("%v: manager.StopService: %w", err, closeErr)
+			}
+		}
+		if handlersStarted {
+			if closeErr := independent.Setup.Close(); closeErr != nil {
+				err = fmt.Errorf("%v: Setup.Close: %w", err, closeErr)
 			}
 		}
 	}
@@ -790,42 +796,6 @@ func (independent *Independent) removeInprocTopologyExtension(serviceConfig *con
 		}
 		return nil
 	}
-	return nil
-}
-
-// ensureAiExtension ensures that the ai extension is running and connected.
-// If so, it sets the independent.aiClient to connect to the ai extension.
-func (independent *Independent) ensureAiExtension(serviceConfig config.Service) error {
-	if independent.aiClient != nil {
-		return nil
-	}
-	aiServiceConfig, hasAiDep := independent.getAiExtensionFromConfig(serviceConfig)
-	if !hasAiDep {
-		return fmt.Errorf("ai extension is not linked: call the SetHandlerDeps(service.Dependency{Name: service.ServiceManagerCategory, Extensions: []string{%q}})", AiServiceName)
-	}
-
-	running, err := independent.manager.IsServiceRunning(aiServiceConfig.Name)
-	if err != nil {
-		return fmt.Errorf("manager.IsServiceRunning(%q): %w", aiServiceConfig.Name, err)
-	}
-	if !running {
-		return fmt.Errorf("ai extension is not running: add ai, _ := service.NewAiService() in your main(), then call ai.Start()")
-	}
-
-	handler, err := aiServiceConfig.HandlerByCategory(DefaultHandlerCategory)
-	if err != nil {
-		return fmt.Errorf("ai handler: %w", err)
-	}
-	indHandler, ok := handler.AsIndependentHandler()
-	if !ok {
-		return fmt.Errorf("ai handler is not an independent handler")
-	}
-
-	client, err := NewAiClient(indHandler.Endpoint)
-	if err != nil {
-		return err
-	}
-	independent.aiClient = client
 	return nil
 }
 
@@ -1639,26 +1609,21 @@ func (independent *Independent) stopIpcServices() error {
 }
 
 func (independent *Independent) Stop() error {
-	if independent.manager != nil && !independent.manager.Running() {
-		fmt.Printf("Manager is not running so skip\n\n")
-		return nil
-	}
-	fmt.Printf("Manager is running :)\n\n")
-
 	var stopErr error
-	if err := independent.stopIpcServices(); err != nil {
-		stopErr = joinStopErrors(stopErr, fmt.Errorf("stopIpcServices: %w", err))
-	}
-	if independent.topologyHandler != nil {
-		if err := independent.topologyHandler.StopAllSpawnedProcesses(); err != nil {
-			stopErr = joinStopErrors(stopErr, fmt.Errorf("topologyHandler.StopAllSpawnedProcesses: %w", err))
+	managerRunning := independent.manager != nil && independent.manager.Running()
+	if managerRunning {
+		if err := independent.stopIpcServices(); err != nil {
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("stopIpcServices: %w", err))
 		}
-	}
-	if independent.topologyClient != nil {
-		_ = independent.topologyClient.Close()
-		independent.topologyClient = nil
-	}
-	if independent.manager != nil {
+		if independent.topologyHandler != nil {
+			if err := independent.topologyHandler.StopAllSpawnedProcesses(); err != nil {
+				stopErr = joinStopErrors(stopErr, fmt.Errorf("topologyHandler.StopAllSpawnedProcesses: %w", err))
+			}
+		}
+		if independent.topologyClient != nil {
+			_ = independent.topologyClient.Close()
+			independent.topologyClient = nil
+		}
 		if err := independent.manager.StopService(independent.dereference()); err != nil {
 			stopErr = joinStopErrors(stopErr, fmt.Errorf("manager.StopService: %w", err))
 		}
