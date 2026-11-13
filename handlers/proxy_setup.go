@@ -734,7 +734,13 @@ func (setup *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface
 	if err != nil {
 		return req.Fail(fmt.Sprintf("mushroom.Parse(%q): %v", outboundUrlStr, err))
 	}
-	outboundServiceConfig, err := setup.resolveOutboundService(outboundURL)
+	topologyClient, err := topology.NewClient()
+	if err != nil {
+		return req.Fail(fmt.Sprintf("topology.NewClient: %v", err))
+	}
+	defer topologyClient.Close()
+
+	outboundServiceConfig, err := setup.getServiceConfig(topologyClient, outboundURL)
 	if err != nil {
 		return req.Fail(err.Error())
 	}
@@ -745,18 +751,29 @@ func (setup *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface
 		return req.Fail(fmt.Sprintf("handler of %s category is not found", category))
 	}
 
-	//---
-	controlClient, err := setup.proxifiedHandlerControl(Category(category))
-	if err != nil {
-		return req.Fail(err.Error())
+	var extensionInProxyDeps bool
+	if outboundServiceConfig.Type == topologyConfig.ExtensionType {
+		if setup.serviceLink == "" {
+			return req.Fail("proxy service link is not set")
+		}
+		proxyServiceURL, err := mushroom.Parse(setup.serviceLink)
+		if err != nil {
+			return req.Fail(fmt.Sprintf("mushroom.Parse(%q): %v", setup.serviceLink, err))
+		}
+		selfServiceConfig, err := setup.getServiceConfig(topologyClient, proxyServiceURL)
+		if err != nil {
+			return req.Fail(err.Error())
+		}
+		extensionInProxyDeps, err = setup.proxyDependsOnExtensionService(selfServiceConfig, outboundURL, topologyClient)
+		if err != nil {
+			return req.Fail(err.Error())
+		}
 	}
-	defer controlClient.Close()
 
-	//
-
-	routePublicKey := ""
-	switch outboundServiceConfig.Type {
-	case topologyConfig.ProxyType, topologyConfig.IndependentType:
+	var routePublicKey string
+	if outboundServiceConfig.Type == topologyConfig.ProxyType ||
+		outboundServiceConfig.Type == topologyConfig.IndependentType ||
+		(outboundServiceConfig.Type == topologyConfig.ExtensionType && !extensionInProxyDeps) {
 		if proxified.handlerPublicKey == "" {
 			p, s, _ := message.GenerateCurveKey()
 			proxified.handlerPublicKey = p
@@ -765,12 +782,11 @@ func (setup *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface
 		if err := setup.ensureProxifiedOutboundClient(proxified, outboundURL, publicKey, secret); err != nil {
 			return req.Fail(fmt.Sprintf("ensureProxifiedOutboundClient(%q): %v", outboundURL, err))
 		}
-		routePublicKey = proxified.handlerPublicKey
-
 		proxified.proxyConfig.SetOutbound(outboundURL.String())
-
-	case topologyConfig.ExtensionType:
-		controlClient, err := setup.proxifiedHandlerControl(Category(category))
+		routePublicKey = proxified.handlerPublicKey
+	} else if outboundServiceConfig.Type == topologyConfig.ExtensionType {
+		controlTimeout := controlTimeoutFromParams(req.RouteParameters(), time.Second)
+		controlClient, err := setup.proxifiedHandlerControl(category, controlTimeout)
 		if err != nil {
 			return req.Fail(err.Error())
 		}
@@ -780,13 +796,11 @@ func (setup *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface
 		if err != nil {
 			return req.Fail(fmt.Sprintf("control.SecureOutbound(%q): %v", category, err))
 		}
-
 		cmd := outboundURL.AdditionalProps["command"]
 		if err := controlClient.RegisterOutbounds(endpoint, publicKey, map[string]string{cmd: secret}, "", ""); err != nil {
 			return req.Fail(fmt.Sprintf("control.RegisterOutbounds(%q): %v", category, err))
 		}
-
-	default:
+	} else {
 		return req.Fail(fmt.Sprintf("unsupported outbound service type %q for %q", outboundServiceConfig.Type, outboundURL))
 	}
 
@@ -1043,25 +1057,70 @@ func validateProxyHandlerOutbounds(proxyConfig topologyConfig.ProxyHandler) erro
 	return nil
 }
 
-func (setup *ProxySetup) resolveOutboundService(mushroomURL mushroom.TopologyURL) (topologyConfig.Service, error) {
-	topologyClient, err := topology.NewClient()
-	if err != nil {
-		return topologyConfig.Service{}, err
-	}
-	defer topologyClient.Close()
-
-	serviceURL := mushroomURL.As(mushroom.SERVICE).AsDereference().String()
-	if link, err := topologyClient.GetLink(serviceURL); err == nil {
+func (setup *ProxySetup) getServiceConfig(tp *topology.Client, serviceURL mushroom.TopologyURL) (topologyConfig.Service, error) {
+	serviceRef := serviceURL.As(mushroom.SERVICE).AsDereference().String()
+	if link, err := tp.GetLink(serviceRef); err == nil && link != "" {
 		if resolved, err := mushroom.Parse(link); err == nil {
-			serviceURL = resolved.As(mushroom.SERVICE).AsDereference().String()
+			serviceRef = resolved.As(mushroom.SERVICE).AsDereference().String()
+		}
+	}
+	service, err := tp.Service(serviceRef)
+	if err != nil {
+		return topologyConfig.Service{}, fmt.Errorf("topology.Service(%q): %w", serviceRef, err)
+	}
+	return service, nil
+}
+
+// proxyDependsOnExtensionService reports whether this proxy's handler-deps or command-deps list the outbound extension service.
+func (setup *ProxySetup) proxyDependsOnExtensionService(self topologyConfig.Service, outboundURL mushroom.TopologyURL, tp *topology.Client) (bool, error) {
+	targetDeref := outboundURL.As(mushroom.SERVICE).AsDereference().String()
+	matchExtensionLinks := func(links []string) (bool, error) {
+		for _, ref := range links {
+			if ref == "" {
+				continue
+			}
+			link, err := tp.GetLink(ref)
+			if err != nil {
+				return false, fmt.Errorf("topology.GetLink(%q): %w", ref, err)
+			}
+			parsed, err := mushroom.Parse(link)
+			if err != nil {
+				return false, fmt.Errorf("mushroom.Parse(%q): %w", link, err)
+			}
+			if parsed.As(mushroom.SERVICE).AsDereference().String() == targetDeref {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+
+	for _, dep := range self.HandlerDeps {
+		ok, err := matchExtensionLinks(dep.Extensions)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
 		}
 	}
 
-	service, err := topologyClient.Service(serviceURL)
-	if err != nil {
-		return topologyConfig.Service{}, fmt.Errorf("topology.Service(%q): %w", serviceURL, err)
+	for _, variant := range self.Handlers {
+		handler, ok := variant.AsIndependentHandler()
+		if !ok {
+			continue
+		}
+		for _, dep := range handler.CommandDeps {
+			ok, err := matchExtensionLinks(dep.Extensions)
+			if err != nil {
+				return false, err
+			}
+			if ok {
+				return true, nil
+			}
+		}
 	}
-	return service, nil
+
+	return false, nil
 }
 
 func (setup *ProxySetup) ensureProxifiedOutboundClient(proxified *ProxifiedHandler, outboundURL mushroom.TopologyURL, allowKey string, hmacSecret string) error {
