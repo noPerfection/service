@@ -16,6 +16,7 @@ const (
 	STATUS_ROUTE_WAITING   = "route-waiting"   // is set by onSecureOutbounds. The dependency has the route and waits until it is secured.
 	STATUS_ROUTE_NOT_FOUND = "route-not-found" // set by dependency in status evaluation indicating it doesn't know it.
 	STATUS_ROUTE_MISMATCH  = "route-mismatch"  // set by dependency when the route status or cache hash does not match.
+	STATUS_ROUTE_ERR       = "route-err"       // invalid edge dep-url or other evaluation error on this node.
 	STATUS_ROUTE_SECURED   = "route-secured"   // the connection between routes is established correctly. tldr; it works
 
 	// STATUS_MANAGER_* is set between manager-to-manager connection in any topology:
