@@ -222,32 +222,28 @@ func (request *ProxyRequest) Forward() (ProxyReply, error) {
 	case protocolClient.RequestInterface:
 		reply, err := c.Request(&request.Request)
 		if err != nil {
-			return ProxyReply{}, err
+			return ProxyReply{}, fmt.Errorf("forward(RequestInterface): %w", err)
 		}
 		return proxyReplyFromReply(reply)
 	case *pairOutbound:
 		if err := c.Send(&request.Request); err != nil {
-			return ProxyReply{}, err
+			return ProxyReply{}, fmt.Errorf("forward(PairOutbound): %w", err)
 		}
 		return ProxyReply{Reply: *request.Ok(datatype.New()).(*message.Reply)}, nil
 	case *replierOutbound:
-		if err := c.ReplierClient.Send(&request.Request); err != nil {
-			return ProxyReply{}, err
-		}
-		reply := <-c.ReplierClient.Receive()
 		newReq := message.Request{
 			Command:    request.Request.Command,
 			Parameters: request.Request.Parameters,
 		}
 		if err := c.ReplierClient.Send(&newReq); err != nil {
-			return ProxyReply{}, err
+			return ProxyReply{}, fmt.Errorf("forward-timeout: %w", err)
 		}
-		reply = <-c.ReplierClient.Receive()
+		reply := <-c.ReplierClient.Receive()
 
 		return proxyReplyFromReply(reply)
 	case protocolClient.SendInterface:
 		if err := c.Send(&request.Request); err != nil {
-			return ProxyReply{}, err
+			return ProxyReply{}, fmt.Errorf("forward(SendInterface): %w", err)
 		}
 		return ProxyReply{Reply: *request.Ok(datatype.New()).(*message.Reply)}, nil
 	case protocolClient.ReceiveInterface:
@@ -276,7 +272,7 @@ func receiveProxyReply(replies <-chan message.ReplyInterface) (ProxyReply, error
 		}
 		return proxyReplyFromReply(reply)
 	case <-timer.C:
-		return ProxyReply{}, fmt.Errorf("outbound receive timeout")
+		return ProxyReply{}, fmt.Errorf("forward-timeout")
 	}
 }
 
