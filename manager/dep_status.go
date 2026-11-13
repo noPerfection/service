@@ -13,7 +13,6 @@ import (
 const (
 	// STATUS_ROUTE_* is set for root to dependency routes in any topology both inbounds and outbounds.
 	STATUS_ROUTE_UNSET     = "route-unset"     // the root-to-dependency route initial status.
-	STATUS_ROUTE_CHECKING  = "route-checking"  // is set by secureInbounds and secureOutbounds. If its set then skip it until secureInbounds or secureOutbounds complete from previous handshakes.
 	STATUS_ROUTE_WAITING   = "route-waiting"   // is set by onSecureOutbounds. The dependency has the route and waits until it is secured.
 	STATUS_ROUTE_NOT_FOUND = "route-not-found" // set by dependency in status evaluation indicating it doesn't know it.
 	STATUS_ROUTE_MISMATCH  = "route-mismatch"  // set by dependency when the route status or cache hash does not match.

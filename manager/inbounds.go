@@ -24,19 +24,15 @@ type RouteCredential struct {
 	Secret string `json:"secret"`
 }
 
-func (m *Manager) routeInboundsTopology() *topology.Client {
+func (m *Manager) getTopologyClient() *topology.Client {
 	return m.topology
 }
 
-func (m *Manager) routeInboundsServiceDeref() (string, error) {
-	return m.serviceURL.AsDereference().String(), nil
-}
-
-func (m *Manager) routeInboundsMushroomURL() (mushroom.TopologyURL, error) {
+func (m *Manager) getMushromURL() (mushroom.TopologyURL, error) {
 	return m.serviceURL, nil
 }
 
-func (m *Manager) routeHandlerCommands(category string) ([]string, error) {
+func (m *Manager) getHandlerCommands(category string) ([]string, error) {
 	if category == config.ServiceManagerCategory {
 		commands := append([]string(nil), m.Interface.Commands()...)
 		return commands, nil
@@ -48,23 +44,11 @@ func (m *Manager) routeHandlerCommands(category string) ([]string, error) {
 	return control.Commands()
 }
 
-func (m *ProxyManager) routeInboundsTopology() *topology.Client {
+func (m *ProxyManager) getTopologyClient() *topology.Client {
 	return m.topology
 }
 
-func (m *ProxyManager) routeInboundsServiceDeref() (string, error) {
-	link, err := m.topology.GetLink(m.serviceName)
-	if err != nil {
-		return "", fmt.Errorf("topology.GetLink(%q): %w", m.serviceName, err)
-	}
-	u, err := mushroom.Parse(link)
-	if err != nil {
-		return "", fmt.Errorf("mushroom.Parse(%q): %w", link, err)
-	}
-	return u.As(mushroom.SERVICE).AsDereference().String(), nil
-}
-
-func (m *ProxyManager) routeInboundsMushroomURL() (mushroom.TopologyURL, error) {
+func (m *ProxyManager) getMushromURL() (mushroom.TopologyURL, error) {
 	link, err := m.topology.GetLink(m.serviceName)
 	if err != nil {
 		return mushroom.TopologyURL{}, fmt.Errorf("topology.GetLink(%q): %w", m.serviceName, err)
@@ -72,7 +56,7 @@ func (m *ProxyManager) routeInboundsMushroomURL() (mushroom.TopologyURL, error) 
 	return mushroom.Parse(link)
 }
 
-func (m *ProxyManager) routeHandlerCommands(category string) ([]string, error) {
+func (m *ProxyManager) getHandlerCommands(category string) ([]string, error) {
 	if category == config.ServiceManagerCategory {
 		commands := append([]string(nil), m.Interface.Commands()...)
 		return commands, nil
@@ -121,20 +105,17 @@ func (m *ProxyManager) routeHandlerCommands(category string) ([]string, error) {
 //	map(hello-world):
 //		map(hello-world.main.hello): [default-name.main.hello]
 func getRouteInbounds(m ManagerInterface) (map[string]map[string][]string, error) {
-	tp := m.routeInboundsTopology()
-	serviceDeref, err := m.routeInboundsServiceDeref()
+	tp := m.getTopologyClient()
+
+	serviceMushroomURL, err := m.getMushromURL()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("getMushromURL: %w", err)
 	}
 
+	serviceDeref := serviceMushroomURL.As(mushroom.SERVICE).AsDereference().String()
 	serviceConfig, err := tp.Service(serviceDeref)
 	if err != nil {
 		return nil, fmt.Errorf("topology.Service(%q): %w", serviceDeref, err)
-	}
-
-	serviceMushroomURL, err := m.routeInboundsMushroomURL()
-	if err != nil {
-		return nil, err
 	}
 
 	inbounds := make(map[string][]string)
@@ -187,7 +168,7 @@ func getRouteInbounds(m ManagerInterface) (map[string]map[string][]string, error
 // The map key is a route URL (handler hypha + command prop), the value is the list of
 // route URLs that are allowed to call that route.
 func getHandlerInbounds(m ManagerInterface, tp *topology.Client, serviceConfig config.Service, serviceMushroomURL mushroom.TopologyURL, handler config.IndependentHandler) (map[string][]string, error) {
-	cmds, err := m.routeHandlerCommands(handler.Category)
+	cmds, err := m.getHandlerCommands(handler.Category)
 	if err != nil {
 		return nil, fmt.Errorf("commands(%q): %w", handler.Category, err)
 	}

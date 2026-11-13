@@ -43,8 +43,6 @@ type ProxyManager struct {
 	secretKey   string
 	pubKey      string
 	mu          sync.Mutex
-	// service url -> secret cached
-	inboundSecrets map[string]string
 	// service url -> secret
 	outboundSecrets                map[string]string
 	inbounds                       map[string]map[string][]string
@@ -141,7 +139,6 @@ func proxyManagerWhitelistCommands() []string {
 		StartService,
 		StopService,
 		Services,
-		SecureEdges,
 		handlers.SetProxyHandlerCommand,
 		handlers.IsProxyHandlerExistCommand,
 		handlers.IsProxyHandlerRunningCommand,
@@ -212,49 +209,6 @@ func (m *ProxyManager) SetLogger(logger *log.Logger) error {
 	return nil
 }
 
-func (m *ProxyManager) maybeStartBackgroundHandshake() {
-	m.handshakeBackgroundOnce.Do(func() {
-		m.startBackgroundHandshake()
-	})
-}
-
-func (m *ProxyManager) startBackgroundHandshake() {
-	if m.handshakeInterval < 0 {
-		return
-	}
-	if m.handshakeStop != nil {
-		return
-	}
-	stopCh := make(chan struct{})
-	m.handshakeStop = stopCh
-	m.handshakeDone.Go(func() {
-		timer := time.NewTimer(m.handshakeInterval)
-		defer timer.Stop()
-		for {
-			select {
-			case <-stopCh:
-				if !timer.Stop() {
-					<-timer.C
-				}
-				return
-			case <-timer.C:
-				if err := m.Handshake(); err != nil && m.logger != nil {
-					m.logger.Warn("background handshake failed", "error", err)
-				}
-				timer.Reset(m.handshakeInterval)
-			}
-		}
-	})
-}
-
-func (m *ProxyManager) stopBackgroundHandshake() {
-	if m.handshakeStop == nil {
-		return
-	}
-	close(m.handshakeStop)
-	m.handshakeStop = nil
-}
-
 // For now, let's make it not starting. It just returns its own name.
 // Later it will just keep almost identical to Start() data.
 func (m *ProxyManager) StartService(serviceName string) (string, error) {
@@ -313,7 +267,6 @@ func (m *ProxyManager) IsServiceRunning(serviceURL string, attempts ...int) (boo
 		return m.running, nil
 	}
 	return false, fmt.Errorf("Not implemented isServiceRunning for %s", serviceURL)
-	// return isServiceRunningWithReload(m.topology, serviceName, m.secretKey, m.getHmacSecret(serviceName), attempts...)
 }
 
 func (m *ProxyManager) StopService(serviceName string) error {
@@ -458,130 +411,6 @@ func (m *ProxyManager) onServices(req message.RequestInterface) message.ReplyInt
 	}
 
 	return req.Ok(datatype.New().Set("services", services))
-}
-
-func (m *ProxyManager) proxySelfService() (topologyConfig.Service, error) {
-	if err := m.ensureTopologyClient(); err != nil {
-		return topologyConfig.Service{}, err
-	}
-	service, err := m.topology.Service(m.serviceName)
-	if err != nil {
-		return topologyConfig.Service{}, fmt.Errorf("topology.Service(%q): %w", m.serviceName, err)
-	}
-	return service, nil
-}
-
-func (m *ProxyManager) proxyServiceURL() (mushroom.TopologyURL, error) {
-	if err := m.ensureTopologyClient(); err != nil {
-		return mushroom.TopologyURL{}, err
-	}
-	serviceLink, err := m.topology.GetLink(m.serviceName)
-	if err != nil {
-		return mushroom.TopologyURL{}, fmt.Errorf("topology.GetLink(%q): %w", m.serviceName, err)
-	}
-	return mushroom.Parse(serviceLink)
-}
-
-func routeCredentialFromRaw(raw interface{}) (RouteCredential, bool) {
-	var cred RouteCredential
-	credKV, ok := raw.(datatype.KeyValue)
-	if !ok {
-		if rawMap, ok := raw.(map[string]interface{}); ok {
-			credKV = rawMap
-		} else {
-			return RouteCredential{}, false
-		}
-	}
-	if err := credKV.Interface(&cred); err != nil {
-		return RouteCredential{}, false
-	}
-	return cred, true
-}
-
-func (m *ProxyManager) secureInbound(inboundURL mushroom.TopologyURL, secret string, controlTimeout time.Duration) (string, error) {
-	serviceURL, err := m.proxyServiceURL()
-	if err != nil {
-		return "", err
-	}
-	if inboundURL.As(mushroom.SERVICE).AsDereference().String() != serviceURL.AsDereference().String() {
-		return "", fmt.Errorf("inbound route %q is not on this service", inboundURL.String())
-	}
-
-	cmd := inboundURL.AdditionalProps["command"]
-	if cmd == "" {
-		return "", fmt.Errorf("route %q has no command", inboundURL.String())
-	}
-
-	handlerCategory := inboundURL.HandlerLink().HandlerCategory()
-	if handlerCategory == topologyConfig.ServiceManagerCategory {
-		if err := m.Interface.Whitelist(cmd, secret); err != nil {
-			return "", fmt.Errorf("Interface.Whitelist(%q): %w", cmd, err)
-		}
-		if m.pubKey == "" {
-			return "", fmt.Errorf("manager public key is empty")
-		}
-		return m.pubKey, nil
-	}
-
-	publicKey, err := m.proxySetupRequireSecure(handlerCategory, controlTimeout)
-	if err != nil {
-		return "", fmt.Errorf("proxySetupRequireSecure(%q): %w", handlerCategory, err)
-	}
-	if err := m.proxySetupRequireInboundWhitelist(handlerCategory, cmd, secret); err != nil {
-		return "", fmt.Errorf("proxySetupRequireInboundWhitelist(%q): %w", cmd, err)
-	}
-	return publicKey, nil
-}
-
-func (m *ProxyManager) allowPublicKey(inboundURL string, routeTopologyURL mushroom.TopologyURL, depPublicKey string) error {
-	if depPublicKey == "" {
-		return nil
-	}
-	inboundMushroomURL, err := mushroom.Parse(inboundURL)
-	if err != nil {
-		return fmt.Errorf("mushroom.Parse(%q): %w", inboundURL, err)
-	}
-	zap.AuthCurveAdd(inboundMushroomURL.As(mushroom.HANDLER).String(), depPublicKey, routeTopologyURL.As(mushroom.HANDLER))
-	return nil
-}
-
-// allowSelfInDep ensures this manager's CURVE public key is listed in dep's
-// parameters.allowed so the dep manager handler can authenticate us.
-func (m *ProxyManager) allowSelfInDep(depURL string) error {
-	if err := m.ensureTopologyClient(); err != nil {
-		return err
-	}
-	if m.pubKey == "" {
-		return fmt.Errorf("manager public key is empty")
-	}
-
-	depFullURL, err := asTopologyURL(depURL, m.topology)
-	if err != nil {
-		return fmt.Errorf("asTopologyURL(%q): %w", depURL, err)
-	}
-
-	depServiceURL := depFullURL.As(mushroom.SERVICE)
-	depService, err := m.topology.Service(depServiceURL.AsDereference().String())
-	if err != nil {
-		return fmt.Errorf("topology.Service(%q): %w", depServiceURL.AsDereference().String(), err)
-	}
-
-	if mushroom.IsAllowedClientPublicKey(&depService, m.pubKey, topologyConfig.ServiceManagerCategory) {
-		return nil
-	}
-
-	serviceURL, err := m.proxyServiceURL()
-	if err != nil {
-		return fmt.Errorf("proxyServiceURL: %w", err)
-	}
-
-	managerLink := serviceURL.New(topologyConfig.ServiceManagerCategory)
-	mushroom.AddAllowedPublicKey(&depService, managerLink, serviceURL.ResourcePublicKey())
-	if err := m.topology.SetService(depService); err != nil {
-		return fmt.Errorf("topology.SetService(%q): %w", depService.Name, err)
-	}
-
-	return nil
 }
 
 func (m *ProxyManager) proxyEndpointForRouteURL(routeURL mushroom.TopologyURL, service topologyConfig.Service) (message.Endpoint, error) {
@@ -770,351 +599,6 @@ func (m *ProxyManager) registerOutboundContext(inboundURL, outboundURL mushroom.
 	return publicKey, nil
 }
 
-func (m *ProxyManager) onSecureInbounds(req message.RequestInterface) message.ReplyInterface {
-	secret, err := req.RouteParameters().StringValue("manager-hmac-secret")
-	if err != nil || secret == "" {
-		secret, err = req.RouteParameters().StringValue("secret")
-		if err != nil {
-			return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('manager-hmac-secret'): %v", err))
-		}
-	}
-	if secret == "" {
-		return req.Fail("manager-hmac-secret is required")
-	}
-
-	managerURL, err := req.RouteParameters().StringValue("manager-url")
-	if err != nil {
-		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('manager-url'): %v", err))
-	}
-	if managerURL == "" {
-		return req.Fail("manager-url is required")
-	}
-
-	signature, err := req.RouteParameters().StringValue("signature")
-	if err != nil {
-		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('signature'): %v", err))
-	}
-	if signature == "" {
-		return req.Fail("signature is required")
-	}
-
-	if m.topology == nil {
-		return req.Fail("topology is nil")
-	}
-	storedPublicKey, err := getPublicKeyFromConfig(managerURL, m.topology)
-	if err != nil {
-		return req.Fail(err.Error())
-	}
-
-	delete(req.RouteParameters(), "signature")
-	if err := message.Verify(req.String(), signature, storedPublicKey); err != nil {
-		return req.Fail(fmt.Sprintf("message.Verify: %v", err))
-	}
-
-	inbounds, err := req.RouteParameters().NestedValue("in-inbounds")
-	if err != nil {
-		inbounds, err = req.RouteParameters().NestedValue("inbounds")
-		if err != nil {
-			return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('in-inbounds'): %v", err))
-		}
-	}
-	outbounds, err := req.RouteParameters().NestedValue("in-outbounds")
-	if err != nil {
-		outbounds, err = req.RouteParameters().NestedValue("outbounds")
-		if err != nil {
-			outbounds = datatype.New()
-		}
-	}
-
-	m.mu.Lock()
-	if _, ok := m.outboundSecrets[managerURL]; ok {
-		m.mu.Unlock()
-		return req.Fail("manager-url conflicts with outbound")
-	}
-	m.inboundSecrets[managerURL] = secret
-	m.mu.Unlock()
-	if err := m.whitelistSecret(secret); err != nil {
-		return req.Fail(fmt.Sprintf("whitelistSecret: %v", err))
-	}
-
-	selfService, err := m.proxySelfService()
-	if err != nil {
-		return req.Fail(fmt.Sprintf("proxySelfService: %v", err))
-	}
-	controlTimeout := handlerControlTimeout(selfService)
-
-	replyInbounds := make(map[string]string, len(inbounds))
-	for depRoute, raw := range inbounds {
-		cred, ok := routeCredentialFromRaw(raw)
-		if !ok {
-			continue
-		}
-		routeURL, err := mushroom.Parse(depRoute)
-		if err != nil {
-			return req.Fail(fmt.Sprintf("mushroom.Parse(%q): %v", depRoute, err))
-		}
-		pubKey, err := m.secureInbound(routeURL, cred.Secret, controlTimeout)
-		if err != nil {
-			return req.Fail(fmt.Sprintf("secureInbound(%q): %v", depRoute, err))
-		}
-		if err := m.allowPublicKey(cred.RouteURL, routeURL, cred.PublicKey); err != nil {
-			return req.Fail(fmt.Sprintf("allowPublicKey(%q): %v", depRoute, err))
-		}
-		replyInbounds[depRoute] = pubKey
-	}
-
-	replyOutbounds := make(map[string]string, len(outbounds))
-	for depRoute, raw := range outbounds {
-		cred, ok := routeCredentialFromRaw(raw)
-		if !ok || cred.RouteURL == "" {
-			continue
-		}
-		// routeURL, err := mushroom.Parse(depRoute)
-		// if err != nil {
-		// return req.Fail(fmt.Sprintf("mushroom.Parse(%q): %v", depRoute, err))
-		// }
-		// if err := m.registerOutboundContext(depRoute, cred.RouteURL, cred.Secret, cred.PublicKey); err != nil {
-		return req.Fail(fmt.Sprintf("registerOutboundContext(%q): not implemented", depRoute))
-		// }
-		// replyOutbounds[cred.RouteURL] = pubKey
-	}
-
-	return req.Ok(datatype.New().Set("inbounds", replyInbounds).Set("outbounds", replyOutbounds))
-}
-
-func (m *ProxyManager) onSecureEdges(req message.RequestInterface) message.ReplyInterface {
-	if m.topology == nil {
-		return req.Fail("topology is nil")
-	}
-
-	inboundsRaw, err := req.RouteParameters().NestedValue("inbounds")
-	if err != nil {
-		return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('inbounds'): %v", err))
-	}
-	inbounds := make(map[string]string)
-	if err := inboundsRaw.Interface(&inbounds); err != nil {
-		return req.Fail(fmt.Sprintf("inboundsRaw.Interface: %v", err))
-	}
-	grouped := make(map[string]map[string]string)
-	for protectedRouteURL, inboundRouteURL := range inbounds {
-		inboundURL, err := asTopologyURL(inboundRouteURL, m.topology)
-		if err != nil {
-			return req.Fail(fmt.Sprintf("asTopologyURL(%q): %v", inboundRouteURL, err))
-		}
-		depURL := inboundURL.As(mushroom.SERVICE).AsDereference().String()
-		if grouped[depURL] == nil {
-			grouped[depURL] = make(map[string]string)
-		}
-		grouped[depURL][protectedRouteURL] = inboundRouteURL
-	}
-	for depURL, callerInbounds := range grouped {
-		if err := m.handshakeCallerInboundDep(depURL, callerInbounds); err != nil {
-			return req.Fail(fmt.Sprintf("handshakeCallerInboundDep(%q): %v", depURL, err))
-		}
-	}
-	return req.Ok(datatype.New())
-}
-
-func (m *ProxyManager) allowOutboundManager(depURL string) error {
-	depFullURL, err := asTopologyURL(depURL, m.topology)
-	if err != nil {
-		return fmt.Errorf("asTopologyURL(%q): %w", depURL, err)
-	}
-
-	managerLink := depFullURL.As(mushroom.SERVICE).New(topologyConfig.ServiceManagerCategory)
-	pubKey, err := getPublicKeyFromConfig(managerLink.String(), m.topology)
-	if err != nil {
-		return fmt.Errorf("getPublicKeyFromConfig(%q): %w", managerLink.String(), err)
-	}
-	if pubKey == "" {
-		return fmt.Errorf("manager public key is empty for %q", managerLink.String())
-	}
-
-	serviceURL, err := m.proxyServiceURL()
-	if err != nil {
-		return fmt.Errorf("proxyServiceURL: %w", err)
-	}
-	zap.AuthCurveAdd(serviceURL.As(mushroom.HANDLER).String(), pubKey, managerLink.As(mushroom.HANDLER))
-	return nil
-}
-
-func (m *ProxyManager) getDepDereferences() (map[string]struct{}, error) {
-	if err := m.ensureTopologyClient(); err != nil {
-		return nil, err
-	}
-	link, err := m.topology.GetLink(m.serviceName)
-	if err != nil {
-		return nil, fmt.Errorf("topology.GetLink(%q): %w", m.serviceName, err)
-	}
-	mushroomURL, err := mushroom.Parse(link)
-	if err != nil {
-		return nil, fmt.Errorf("mushroom.Parse(%q): %w", link, err)
-	}
-	serviceConfig, err := m.topology.Service(mushroomURL.AsDereference().String())
-	if err != nil {
-		return nil, fmt.Errorf("topology.Service: %w", err)
-	}
-
-	depURLs := make(map[string]struct{})
-	addHandlerDep := func(u string) error {
-		depLink, err := m.topology.GetLink(u)
-		if err != nil {
-			return fmt.Errorf("topology.GetLink('%s'): %w", u, err)
-		}
-		depMushroomURL, err := mushroom.Parse(depLink)
-		if err != nil {
-			return fmt.Errorf("mushroom.Parse(%q): %w", depLink, err)
-		}
-		derefU := depMushroomURL.AsDereference().String()
-		svcDep, err := m.topology.Service(derefU)
-		if err == nil && (svcDep.IsIpc() || svcDep.IsInproc()) {
-			depURLs[derefU] = struct{}{}
-		}
-		return nil
-	}
-
-	for _, hdep := range serviceConfig.HandlerDeps {
-		for _, u := range hdep.Proxies {
-			if err := addHandlerDep(u); err != nil {
-				return nil, err
-			}
-		}
-		for _, u := range hdep.Extensions {
-			if err := addHandlerDep(u); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	return depURLs, nil
-}
-
-func (m *ProxyManager) handshakeCallerInboundDep(depURL string, callerInbounds map[string]string) error {
-	fullURL, err := asTopologyURL(depURL, m.topology)
-	if err != nil {
-		return fmt.Errorf("asTopologyURL(%q): %w", depURL, err)
-	}
-
-	depServiceURL := fullURL.As(mushroom.SERVICE)
-
-	m.mu.Lock()
-	if m.outboundSecrets[depServiceURL.AsDereference().String()] == "" {
-		m.outboundSecrets[depServiceURL.AsDereference().String()] = message.GenerateSecret()
-	}
-	m.mu.Unlock()
-
-	serviceLink, err := m.topology.GetLink(m.serviceName)
-	if err != nil {
-		return fmt.Errorf("topology.GetLink(%q): %w", m.serviceName, err)
-	}
-	managerLink, err := mushroom.As(serviceLink, topologyConfig.ServiceManagerCategory)
-	if err != nil {
-		return fmt.Errorf("mushroom.As(%q, %q): %w", serviceLink, topologyConfig.ServiceManagerCategory, err)
-	}
-
-	depService, err := m.topology.Service(depServiceURL.AsDereference().String())
-	if err != nil {
-		return fmt.Errorf("topology.Service(%q): %w", depServiceURL.AsDereference().String(), err)
-	}
-
-	managerHandler, err := depService.HandlerByCategory(topologyConfig.ServiceManagerCategory)
-	if err != nil {
-		return fmt.Errorf("dep %q manager handler: %w", depService.Name, err)
-	}
-	ind, ok := managerHandler.AsIndependentHandler()
-	if !ok {
-		return fmt.Errorf("dep %q manager handler is invalid", depService.Name)
-	}
-
-	socket, err := protocolClient.New(ind.Endpoint.Id, ind.Endpoint.Port, protocolClient.SyncReplierType)
-	if err != nil {
-		return fmt.Errorf("client.New: %w", err)
-	}
-	defer socket.Close()
-
-	node := &topology.Client{Socket: socket}
-	if depService.Parameters != nil {
-		if pubKey, ok := depService.Parameters[ManagerPublicKeyParam].(string); ok && pubKey != "" {
-			node.Socket.Allow(pubKey)
-		}
-	}
-	node.Socket.Secure(m.secretKey)
-	node.Timeout(handshakeRequestTimeout(depService))
-	node.Attempt(2)
-
-	selfService, err := m.proxySelfService()
-	if err != nil {
-		return fmt.Errorf("proxySelfService: %w", err)
-	}
-	controlTimeout := handlerControlTimeout(selfService)
-
-	inOutbounds := make(map[string]RouteCredential)
-	for protectedRouteURL, inboundRouteURL := range callerInbounds {
-		protectedURL, err := asTopologyURL(protectedRouteURL, m.topology)
-		if err != nil {
-			return fmt.Errorf("asTopologyURL(%q): %w", protectedRouteURL, err)
-		}
-		inboundURL, err := asTopologyURL(inboundRouteURL, m.topology)
-		if err != nil {
-			return fmt.Errorf("asTopologyURL(%q): %w", inboundRouteURL, err)
-		}
-		hmacSecret := message.GenerateSecret()
-		publicKey, err := m.secureInbound(protectedURL, hmacSecret, controlTimeout)
-		if err != nil {
-			return fmt.Errorf("secureInbound(%q): %w", protectedRouteURL, err)
-		}
-		inOutbounds[inboundURL.String()] = RouteCredential{
-			RouteURL:  protectedURL.String(),
-			PublicKey: publicKey,
-			Secret:    hmacSecret,
-		}
-	}
-
-	hmacSecret := m.outboundSecrets[depServiceURL.AsDereference().String()]
-	msg := &message.Request{
-		Command: WhitelistCaller,
-		Parameters: datatype.New().
-			Set("manager-hmac-secret", hmacSecret).
-			Set("manager-url", managerLink.String()).
-			Set("in-inbounds", map[string]RouteCredential{}).
-			Set("in-outbounds", inOutbounds),
-	}
-	signature, err := message.Sign(msg.String(), m.secretKey)
-	if err != nil {
-		return fmt.Errorf("message.Sign: %w", err)
-	}
-	msg.Parameters.Set("signature", signature)
-
-	reply, err := node.Request(msg)
-	if err != nil {
-		return fmt.Errorf("socket.Request(%q): %w", WhitelistCaller, err)
-	}
-	if !reply.IsOK() {
-		return fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
-	}
-
-	replyOutboundsKV, err := reply.ReplyParameters().NestedValue("outbounds")
-	if err != nil {
-		replyOutboundsKV = datatype.New()
-	}
-
-	for _, cred := range inOutbounds {
-		protectedURL, err := mushroom.Parse(cred.RouteURL)
-		if err != nil {
-			return fmt.Errorf("mushroom.Parse(%q): %w", cred.RouteURL, err)
-		}
-		depPublicKey, err := replyOutboundsKV.StringValue(cred.RouteURL)
-		if err != nil {
-			return fmt.Errorf("reply outbounds public key for %q: %w", cred.RouteURL, err)
-		}
-		if err := m.allowPublicKey(cred.RouteURL, protectedURL, depPublicKey); err != nil {
-			return fmt.Errorf("allowPublicKey(%q): %w", cred.RouteURL, err)
-		}
-	}
-
-	return nil
-}
-
 func (m *ProxyManager) onSetProxyHandler(req message.RequestInterface) message.ReplyInterface {
 	if _, err := req.RouteParameters().NestedValue("config"); err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().NestedValue('config'): %v", err))
@@ -1142,14 +626,6 @@ func (m *ProxyManager) onRemoveProxyHandler(req message.RequestInterface) messag
 	return m.forwardProxyHandlerRequest(req, handlers.RemoveProxyHandlerCommand, true)
 }
 
-func (m *ProxyManager) getOutboundHmacSecret(depServiceURL string) string {
-	return ""
-}
-
-func (m *ProxyManager) isOutboundHmacExist(managerURL string) bool {
-	return false
-}
-
 func (m *ProxyManager) registerHandlerOutbounds(handlerCategory string, endpoint message.Endpoint, publicKey string, cmd string, secret string, outboundURL string, localCmd string, controlTimeout time.Duration) error {
 	return nil
 }
@@ -1167,14 +643,10 @@ func (m *ProxyManager) requireHandlerWhitelist(handlerCategory string, cmd strin
 }
 
 func (m *ProxyManager) selfService() (config.Service, error) {
-	return config.Service{}, nil
-}
-
-func (m *ProxyManager) setInboundHmacSecret(managerURL string, secret string) {
-
-}
-
-func (m *ProxyManager) setOutboundHmacSecret(depServiceURL string, secret string) {
+	if m.topology == nil {
+		return config.Service{}, fmt.Errorf("topology is nil")
+	}
+	return m.topology.Service(m.serviceName)
 }
 
 func (m *ProxyManager) forwardProxyHandlerRequest(req message.RequestInterface, command string, requireCategory bool) message.ReplyInterface {
@@ -1362,11 +834,6 @@ func (m *ProxyManager) Start() error {
 	if !m.Interface.IsRouteExist(Services) {
 		if err := m.Interface.Route(Services, m.onServices); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, Services, err)
-		}
-	}
-	if !m.Interface.IsRouteExist(SecureEdges) {
-		if err := m.Interface.Route(SecureEdges, m.onSecureEdges); err != nil {
-			return fmt.Errorf(`handler.Route("%s"): %w`, SecureEdges, err)
 		}
 	}
 	if !m.Interface.IsRouteExist(handlers.SetProxyHandlerCommand) {

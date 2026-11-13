@@ -14,38 +14,29 @@ import (
 type testRouteInboundsHost struct {
 	tp                *topology.Client
 	serviceURL        mushroom.TopologyURL
-	serviceDeref      string
 	outboundPublicKey string
 }
 
-func (h *testRouteInboundsHost) routeInboundsTopology() *topology.Client {
+func (h *testRouteInboundsHost) getTopologyClient() *topology.Client {
 	return h.tp
 }
 
-func (h *testRouteInboundsHost) routeInboundsServiceDeref() (string, error) {
-	return h.serviceDeref, nil
-}
-
-func (h *testRouteInboundsHost) routeInboundsMushroomURL() (mushroom.TopologyURL, error) {
+func (h *testRouteInboundsHost) getMushromURL() (mushroom.TopologyURL, error) {
 	return h.serviceURL, nil
 }
 
-func (h *testRouteInboundsHost) routeHandlerCommands(category string) ([]string, error) {
+func (h *testRouteInboundsHost) getHandlerCommands(category string) ([]string, error) {
 	if category == topologyConfig.ServiceManagerCategory {
 		return []string{message.Any}, nil
 	}
 	return nil, nil
 }
 
-func (h *testRouteInboundsHost) isOutboundHmacExist(string) bool { return false }
-func (h *testRouteInboundsHost) getOutboundHmacSecret(string) string {
-	return ""
-}
 func (h *testRouteInboundsHost) registerOutboundContext(mushroom.TopologyURL, mushroom.TopologyURL, string, string) (string, error) {
 	return "", nil
 }
 func (h *testRouteInboundsHost) requireHandlerSecure(string, time.Duration) (string, error) {
-	return "", nil
+	return h.outboundPublicKey, nil
 }
 func (h *testRouteInboundsHost) requireHandlerWhitelist(string, string, string, time.Duration) error {
 	return nil
@@ -57,10 +48,7 @@ func (h *testRouteInboundsHost) registerHandlerOutbounds(string, message.Endpoin
 	return nil
 }
 func (h *testRouteInboundsHost) Whitelist(string, ...string) error { return nil }
-func (h *testRouteInboundsHost) secureInbound(mushroom.TopologyURL, string, time.Duration) (string, error) {
-	return "", nil
-}
-func (h *testRouteInboundsHost) getCurveSecret() string { return "" }
+func (h *testRouteInboundsHost) getCurveSecret() string            { return "" }
 func (h *testRouteInboundsHost) selfService() (topologyConfig.Service, error) {
 	return topologyConfig.Service{}, nil
 }
@@ -114,9 +102,8 @@ func TestGetRouteInboundsIncludesInprocManagerExtensionEdges(t *testing.T) {
 	t.Cleanup(func() { _ = tp.Close() })
 
 	host := &testRouteInboundsHost{
-		tp:           tp,
-		serviceURL:   serviceURL,
-		serviceDeref: serviceURL.AsDereference().String(),
+		tp:         tp,
+		serviceURL: serviceURL,
 	}
 
 	inbounds, err := getRouteInbounds(host)
