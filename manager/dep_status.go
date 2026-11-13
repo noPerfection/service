@@ -7,6 +7,7 @@ import (
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/topology"
+	"github.com/noPerfection/topology/config"
 )
 
 const (
@@ -130,7 +131,11 @@ type ServiceStatusMsg struct {
 	Outbounds     map[string]EdgeConnectionMsg `json:"outbounds,omitempty"`
 }
 
-type Context map[string]map[string]*ServiceStatus
+type TopologyContexts map[string]map[string]*ServiceStatus
+
+func newTopologyContexts() TopologyContexts {
+	return make(TopologyContexts)
+}
 
 // isHandshakeable reports whether this context should handshake the dependency.
 //
@@ -140,22 +145,21 @@ type Context map[string]map[string]*ServiceStatus
 // it has no inbounds, cons, or edges, so this manager must not handshake it.
 func (s *ServiceStatus) isHandshakeable(contextURL string, callerURL string) bool {
 	// handshaking back to the dependency that also acts as the context is skipped. Context will handhshake instead.
-	if contextURL == s.serviceURL.String() {
+	if contextURLMatchesService(contextURL, s.serviceURL) {
 		return false
 	}
+
 	// in the caller as context, the caller itself will set client automatically using whitelistCaller.
 	// In other cases, client is initiated by the caller request. No client, its not handshakeable then.
 	// For caller equal to context until caller not initiates it, we need to call handshakeDep.
 	// connectManager -> whitelistCaller -. setManagerClient
-	if contextURL != callerURL && s.managerCon.client == nil {
+	if contextURL != callerURL && (s.managerCon == nil || s.managerCon.client == nil) {
 		return false
 	}
+
 	hasData := len(s.inbounds) > 0 || len(s.inboundCons) > 0 || len(s.outboundCons) > 0 ||
 		len(s.inboundEdges) > 0 || len(s.outboundEdges) > 0 || len(s.outbounds) > 0
 
-	if !hasData {
-		fmt.Printf("not handshakeable because no data such as outbounds or inbounds\n")
-	}
 	return hasData
 }
 
@@ -242,8 +246,14 @@ func (s *ServiceStatus) toMsg() *ServiceStatusMsg {
 	return msg
 }
 
-func (c *Context) Print() {
-	for contextURL, deps := range *c {
+func (c TopologyContexts) Print(serviceURL ...string) {
+	if len(c) == 0 {
+		return
+	}
+	if len(serviceURL) > 0 {
+		fmt.Printf("TopologyContexts(serviceURL: %q):\n", serviceURL[0])
+	}
+	for contextURL, deps := range c {
 		fmt.Printf("        ContextURL: %s, deps: %d\n", contextURL, len(deps))
 		for depDeref, depStatus := range deps {
 			fmt.Printf("          DepURL: %s, Protocol: %s\n", depDeref, depStatus.protocol)
@@ -254,4 +264,352 @@ func (c *Context) Print() {
 			fmt.Printf("              OutboundCons: %v, OutboundEdges: %v\n", len(depStatus.outboundCons) > 0, len(depStatus.outboundEdges) > 0)
 		}
 	}
+}
+
+func parseTopologyURL(v any) (mushroom.TopologyURL, error) {
+	switch u := v.(type) {
+	case mushroom.TopologyURL:
+		return u, nil
+	case string:
+		return mushroom.Parse(u)
+	default:
+		return mushroom.TopologyURL{}, fmt.Errorf("unsupported topology url type %T", v)
+	}
+}
+
+func standardizeContextKey(v any) (string, error) {
+	u, err := parseTopologyURL(v)
+	if err != nil {
+		if s, ok := v.(string); ok {
+			return s, nil
+		}
+		return "", err
+	}
+	return u.As(mushroom.SERVICE).AsDereference().String(), nil
+}
+
+func standardizeManagerLink(v any) (mushroom.TopologyURL, error) {
+	u, err := parseTopologyURL(v)
+	if err != nil {
+		return mushroom.TopologyURL{}, err
+	}
+	return u.As(mushroom.SERVICE).New(config.ServiceManagerCategory), nil
+}
+
+// fullTopologyURL resolves short *pkg/$ links to topology GetLink full pkg:json//… URLs, keeping category/command.
+func fullTopologyURL(tp *topology.Client, u mushroom.TopologyURL) (mushroom.TopologyURL, error) {
+	if tp == nil {
+		return u, nil
+	}
+	serviceRef := u.As(mushroom.SERVICE).AsDereference().String()
+	svc, err := tp.Service(serviceRef)
+	if err != nil {
+		return u, nil
+	}
+	link, err := tp.GetLink(svc.Name)
+	if err != nil {
+		return u, nil
+	}
+	base, err := mushroom.Parse(link)
+	if err != nil {
+		return u, err
+	}
+	category := u.HandlerCategory()
+	command := ""
+	if u.AdditionalProps != nil {
+		command = u.AdditionalProps["command"]
+	}
+	if command != "" {
+		if category == "" {
+			category = config.DefaultCategory
+		}
+		return base.New(category, command), nil
+	}
+	if category != "" {
+		return base.As(mushroom.SERVICE).New(category), nil
+	}
+	return base, nil
+}
+
+func canonicalTopologyURL(tp *topology.Client, u mushroom.TopologyURL) mushroom.TopologyURL {
+	full, err := fullTopologyURL(tp, u)
+	if err != nil {
+		return u
+	}
+	return full
+}
+
+func canonicalRouteKeyString(tp *topology.Client, routeKey string) string {
+	u, err := mushroom.Parse(routeKey)
+	if err != nil {
+		return routeKey
+	}
+	return canonicalTopologyURL(tp, u).String()
+}
+
+func topologyURLMatchesReference(u, ref mushroom.TopologyURL) bool {
+	if u.Equal(ref, mushroom.HANDLER) || u.Equal(ref, mushroom.SERVICE) {
+		return true
+	}
+	if ref.Equal(u, mushroom.HANDLER) || ref.Equal(u, mushroom.SERVICE) {
+		return true
+	}
+	return u.As(mushroom.SERVICE).AsDereference().String() ==
+		ref.As(mushroom.SERVICE).AsDereference().String()
+}
+
+func contextURLMatchesService(contextURL string, serviceURL mushroom.TopologyURL) bool {
+	ctxU, err := mushroom.Parse(contextURL)
+	if err != nil {
+		return contextURL == serviceURL.String()
+	}
+	return topologyURLMatchesReference(ctxU, serviceURL)
+}
+
+func (s *ServiceStatus) inboundForRoute(route mushroom.TopologyURL) (*InboundConnection, bool) {
+	if s == nil || s.inbounds == nil {
+		return nil, false
+	}
+	if inbound, ok := s.inbounds[route.String()]; ok {
+		return inbound, true
+	}
+	for key, inbound := range s.inbounds {
+		u, err := mushroom.Parse(key)
+		if err != nil {
+			continue
+		}
+		if topologyURLMatchesReference(u, route) {
+			return inbound, true
+		}
+	}
+	return nil, false
+}
+
+func (s *ServiceStatus) outboundForRoute(route mushroom.TopologyURL) (*OutboundConnection, bool) {
+	if s == nil || s.outbounds == nil {
+		return nil, false
+	}
+	if outbound, ok := s.outbounds[route.String()]; ok {
+		return outbound, true
+	}
+	for key, outbound := range s.outbounds {
+		u, err := mushroom.Parse(key)
+		if err != nil {
+			continue
+		}
+		if topologyURLMatchesReference(u, route) {
+			return outbound, true
+		}
+	}
+	return nil, false
+}
+
+func (s *ServiceStatus) setServiceInbounds(routeKey string, inboundURL mushroom.TopologyURL, topo *topology.Client) {
+	if s.inbounds == nil {
+		s.inbounds = make(map[string]*InboundConnection)
+	}
+	routeKey = canonicalRouteKeyString(topo, routeKey)
+	inboundURL = canonicalTopologyURL(topo, inboundURL)
+	s.inbounds[routeKey] = &InboundConnection{
+		depURL: inboundURL,
+		status: ConnectionStatus{
+			status:      STATUS_ROUTE_UNSET,
+			updatedTime: time.Now(),
+			tick:        time.Now(),
+		},
+	}
+}
+
+func (s *ServiceStatus) setServiceInboundCons(routeKey string, inboundURL mushroom.TopologyURL, topo *topology.Client) {
+	fmt.Printf("||| >> setServiceInboundCons: %s\n", routeKey)
+	if s.inboundCons == nil {
+		s.inboundCons = make(map[string]*InboundConnection)
+	}
+	if s.inboundEdges == nil {
+		s.inboundEdges = make(map[string]*InboundConnection)
+	}
+	routeKey = canonicalRouteKeyString(topo, routeKey)
+	inboundURL = canonicalTopologyURL(topo, inboundURL)
+	s.inboundCons[routeKey] = &InboundConnection{
+		depURL: inboundURL,
+		status: ConnectionStatus{
+			status:      STATUS_MANAGER_UNSET,
+			updatedTime: time.Now(),
+			tick:        time.Now(),
+		},
+	}
+	s.inboundEdges[routeKey] = &InboundConnection{
+		depURL: inboundURL,
+		status: ConnectionStatus{
+			status:      STATUS_ROUTE_UNSET,
+			updatedTime: time.Now(),
+			tick:        time.Now(),
+		},
+	}
+}
+
+func (s *ServiceStatus) setServiceOutbounds(routeKey string, outboundURL mushroom.TopologyURL, topo *topology.Client) *OutboundConnection {
+	if s.outbounds == nil {
+		s.outbounds = make(map[string]*OutboundConnection)
+	}
+	routeKey = canonicalRouteKeyString(topo, routeKey)
+	outboundURL = canonicalTopologyURL(topo, outboundURL)
+	outbound := &OutboundConnection{
+		depURL: outboundURL,
+		status: ConnectionStatus{
+			status:      STATUS_ROUTE_UNSET,
+			updatedTime: time.Now(),
+			tick:        time.Now(),
+		},
+	}
+	s.outbounds[routeKey] = outbound
+	return outbound
+}
+
+func (s *ServiceStatus) setServiceOutboundCons(routeKey string, outboundURL mushroom.TopologyURL, topo *topology.Client) {
+	if s.outboundCons == nil {
+		s.outboundCons = make(map[string]*OutboundConnection)
+	}
+	if s.outboundEdges == nil {
+		s.outboundEdges = make(map[string]*OutboundConnection)
+	}
+	routeKey = canonicalRouteKeyString(topo, routeKey)
+	outboundURL = canonicalTopologyURL(topo, outboundURL)
+	s.outboundCons[routeKey] = &OutboundConnection{
+		depURL: outboundURL,
+		status: ConnectionStatus{
+			status:      STATUS_MANAGER_UNSET,
+			updatedTime: time.Now(),
+			tick:        time.Now(),
+		},
+	}
+	s.outboundEdges[routeKey] = &OutboundConnection{
+		depURL: outboundURL,
+		status: ConnectionStatus{
+			status:      STATUS_ROUTE_UNSET,
+			updatedTime: time.Now(),
+			tick:        time.Now(),
+		},
+	}
+}
+
+func (c TopologyContexts) findContextDeps(contextURL any) map[string]*ServiceStatus {
+	if c == nil {
+		return nil
+	}
+	key, err := standardizeContextKey(contextURL)
+	if err == nil {
+		if deps := c[key]; deps != nil {
+			return deps
+		}
+	}
+	req, err := parseTopologyURL(contextURL)
+	if err != nil {
+		if s, ok := contextURL.(string); ok {
+			return c[s]
+		}
+		return nil
+	}
+	for ctxKey, deps := range c {
+		ctxU, err := mushroom.Parse(ctxKey)
+		if err != nil {
+			if ctxKey == key {
+				return deps
+			}
+			continue
+		}
+		if topologyURLMatchesReference(req, ctxU) {
+			return deps
+		}
+	}
+	return nil
+}
+
+// newContext ensures a context bucket exists and returns its storage key (full manager URL when topo is set).
+func (c TopologyContexts) newContext(contextURL any, topo *topology.Client) (string, error) {
+	managerURL, err := standardizeManagerLink(contextURL)
+	if err != nil {
+		key, keyErr := standardizeContextKey(contextURL)
+		if keyErr != nil {
+			return "", err
+		}
+		if c[key] == nil {
+			c[key] = make(map[string]*ServiceStatus)
+		}
+		return key, nil
+	}
+	key := canonicalTopologyURL(topo, managerURL).String()
+	if c[key] == nil {
+		c[key] = make(map[string]*ServiceStatus)
+	}
+	return key, nil
+}
+
+// newServiceStatus stores status under contextURL, keyed by its manager serviceURL.
+func (c TopologyContexts) newServiceStatus(contextURL any, status *ServiceStatus, topo *topology.Client) (*ServiceStatus, error) {
+	if status == nil {
+		return nil, fmt.Errorf("service status is nil")
+	}
+	ctxKey, err := c.newContext(contextURL, topo)
+	if err != nil {
+		return nil, err
+	}
+	managerURL, err := standardizeManagerLink(status.serviceURL)
+	if err != nil {
+		return nil, err
+	}
+	managerURL = canonicalTopologyURL(topo, managerURL)
+	status.serviceURL = managerURL
+	depKey := managerURL.String()
+	if existing := c[ctxKey][depKey]; existing != nil {
+		return existing, nil
+	}
+	c[ctxKey][depKey] = status
+	return status, nil
+}
+
+// getDep resolves context and manager URLs (short or full) to a ServiceStatus.
+func (c TopologyContexts) getDep(contextURL any, depURL any) *ServiceStatus {
+	deps := c.findContextDeps(contextURL)
+	if deps == nil {
+		return nil
+	}
+	managerURL, err := standardizeManagerLink(depURL)
+	if err != nil {
+		return nil
+	}
+	if dep := deps[managerURL.String()]; dep != nil {
+		return dep
+	}
+	for depKey, dep := range deps {
+		if dep == nil {
+			continue
+		}
+		if topologyURLMatchesReference(dep.serviceURL, managerURL) {
+			return dep
+		}
+		if keyU, err := mushroom.Parse(depKey); err == nil && topologyURLMatchesReference(keyU, managerURL) {
+			return dep
+		}
+	}
+	return nil
+}
+
+// ensureServiceStatus returns an existing dep or creates a minimal entry keyed by manager URL.
+func (c TopologyContexts) ensureServiceStatus(contextURL any, depURL any, topo *topology.Client) *ServiceStatus {
+	if s := c.getDep(contextURL, depURL); s != nil {
+		return s
+	}
+	ctxKey, err := c.newContext(contextURL, topo)
+	if err != nil {
+		return nil
+	}
+	managerURL, err := standardizeManagerLink(depURL)
+	if err != nil {
+		return nil
+	}
+	managerURL = canonicalTopologyURL(topo, managerURL)
+	status := &ServiceStatus{serviceURL: managerURL}
+	c[ctxKey][managerURL.String()] = status
+	return status
 }
