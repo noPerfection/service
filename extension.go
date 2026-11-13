@@ -8,6 +8,7 @@ import (
 
 	"github.com/noPerfection/datatype"
 	"github.com/noPerfection/log"
+	protocolClient "github.com/noPerfection/protocol/client"
 	"github.com/noPerfection/protocol/handler/npac"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
@@ -283,6 +284,7 @@ func (ext *Extension) addTopologyHandlersToHandlers() error {
 func (ext *Extension) Start() error {
 	var err error
 	var inprocServices int
+	var needToStart []config.Service
 	var topologySnapshot string
 	var serviceLink string
 	var tp topology.TopologyInterface
@@ -431,10 +433,22 @@ func (ext *Extension) Start() error {
 		goto errOccurred
 	}
 	if inprocServices > 0 {
-		fmt.Printf("todo: implement setupInproc() for extension only if its not running on main file\n")
+		needToStart, err = ext.startInproc()
+		if err != nil {
+			err = fmt.Errorf("setupInproc: %w", err)
+			goto errOccurred
+		}
+	}
+	if err = ext.cleanupInproc(needToStart); err != nil {
+		err = fmt.Errorf("cleanupInproc: %w", err)
+		goto errOccurred
 	}
 	if err = ext.startIpcServices(); err != nil {
 		err = fmt.Errorf("startIpcServices: %w", err)
+		goto errOccurred
+	}
+	if err = ext.registerOutbounds(); err != nil {
+		err = fmt.Errorf("registerOutbounds: %w", err)
 		goto errOccurred
 	}
 	if err = ext.manager.Handshake(); err != nil {
@@ -734,6 +748,184 @@ func (ext *Extension) addAllowedManagerClients(serviceConfig config.Service) err
 	return nil
 }
 
+func handlerIndependentForDeps(h config.Handler) (config.IndependentHandler, bool) {
+	if ind, ok := h.AsIndependentHandler(); ok {
+		return ind, true
+	}
+	extH, ok := h.AsExtensionHandler()
+	if !ok {
+		return config.IndependentHandler{}, false
+	}
+	return extH.IndependentHandler, true
+}
+
+// registerOutbounds registers every handler-dep, command-dep, and service-manager facade with npac
+// so nested handler calls can resolve outbound CURVE keys and control endpoints.
+func (ext *Extension) registerOutbounds() error {
+	tp := ext.topology()
+	serviceRef := ext.mushroomURL.AsDereference().String()
+	serviceConfig, err := tp.Service(serviceRef)
+	if err != nil {
+		return fmt.Errorf("topology.Service('%s'): %w", serviceRef, err)
+	}
+
+	autocontext := protocolClient.NewAutocontext()
+	if autocontext == nil {
+		return fmt.Errorf("failed to create npac autocontext")
+	}
+	defer func() { _ = autocontext.Close() }()
+
+	registered := make(map[string]struct{})
+	registerFacade := func(facadeURL string) error {
+		if facadeURL == "" {
+			return nil
+		}
+		if _, done := registered[facadeURL]; done {
+			return nil
+		}
+		endpoint, publicKey, err := ext.getEndpointAndPublicKey(facadeURL)
+		if err != nil {
+			return err
+		}
+		if err := autocontext.RegisterOutbound(endpoint, facadeURL, publicKey); err != nil {
+			return fmt.Errorf("npac.RegisterOutbound(%q): %w", facadeURL, err)
+		}
+		registered[facadeURL] = struct{}{}
+		return nil
+	}
+
+	registerDepManager := func(facadeURL string) error {
+		managerMushroomURL, err := mushroom.As(facadeURL, config.ServiceManagerCategory)
+		if err != nil {
+			return fmt.Errorf("mushroom.As(%q): %w", facadeURL, err)
+		}
+		return registerFacade(managerMushroomURL.String())
+	}
+
+	for _, dep := range serviceConfig.HandlerDeps {
+		for _, proxy := range dep.Proxies {
+			link, err := tp.GetLink(proxy)
+			if err != nil {
+				return fmt.Errorf("topology.GetLink('%s'): %w", proxy, err)
+			}
+			proxyMushroomURL, err := mushroom.Parse(link)
+			if err != nil {
+				return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
+			}
+			facadeURL, err := tp.GetFacade(proxyMushroomURL.AsDereference().String())
+			if err != nil {
+				return fmt.Errorf("HandlerDeps[name: %q].Proxies[%q]: %w", dep.Name, proxy, err)
+			}
+			if err := registerFacade(facadeURL); err != nil {
+				return fmt.Errorf("HandlerDeps[name: %q].Proxies[%q]: %w", dep.Name, proxy, err)
+			}
+			if err := registerDepManager(facadeURL); err != nil {
+				return fmt.Errorf("HandlerDeps[name: %q].Proxies[%q] manager: %w", dep.Name, proxy, err)
+			}
+		}
+		for _, extension := range dep.Extensions {
+			link, err := tp.GetLink(extension)
+			if err != nil {
+				return fmt.Errorf("topology.GetLink('%s'): %w", extension, err)
+			}
+			extensionMushroomURL, err := mushroom.Parse(link)
+			if err != nil {
+				return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
+			}
+			facadeURL, err := tp.GetFacade(extensionMushroomURL.AsDereference().String())
+			if err != nil {
+				return fmt.Errorf("HandlerDeps[name: %q].Extensions[%q]: %w", dep.Name, extension, err)
+			}
+			if err := registerFacade(facadeURL); err != nil {
+				return fmt.Errorf("HandlerDeps[name: %q].Extensions[%q]: %w", dep.Name, extension, err)
+			}
+			if err := registerDepManager(facadeURL); err != nil {
+				return fmt.Errorf("HandlerDeps[name: %q].Extensions[%q] manager: %w", dep.Name, extension, err)
+			}
+		}
+	}
+
+	for _, variant := range serviceConfig.Handlers {
+		handler, ok := handlerIndependentForDeps(variant)
+		if !ok || handler.Category == config.ServiceManagerCategory {
+			continue
+		}
+		for _, dep := range handler.CommandDeps {
+			for _, proxy := range dep.Proxies {
+				link, err := tp.GetLink(proxy)
+				if err != nil {
+					return fmt.Errorf("topology.GetLink('%s'): %w", proxy, err)
+				}
+				proxyMushroomURL, err := mushroom.Parse(link)
+				if err != nil {
+					return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
+				}
+				facadeURL, err := tp.GetFacade(proxyMushroomURL.AsDereference().String(), dep.Name)
+				if err != nil {
+					return fmt.Errorf("GetFacade(%q): %w", proxyMushroomURL.AsDereference().String(), err)
+				}
+				if err := registerFacade(facadeURL); err != nil {
+					return fmt.Errorf("Handlers[category: %q].CommandDeps[name: %q].Proxies[%q]: %w", handler.Category, dep.Name, proxy, err)
+				}
+				if err := registerDepManager(facadeURL); err != nil {
+					return fmt.Errorf("Handlers[category: %q].CommandDeps[name: %q].Proxies[%q] manager: %w", handler.Category, dep.Name, proxy, err)
+				}
+			}
+			for _, extension := range dep.Extensions {
+				link, err := tp.GetLink(extension)
+				if err != nil {
+					return fmt.Errorf("topology.GetLink('%s'): %w", extension, err)
+				}
+				extensionMushroomURL, err := mushroom.Parse(link)
+				if err != nil {
+					return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
+				}
+				facadeURL, err := tp.GetFacade(extensionMushroomURL.AsDereference().String(), dep.Name)
+				if err != nil {
+					return fmt.Errorf("Handlers[category: %q].CommandDeps[name: %q].Extensions[%q]: %w", handler.Category, dep.Name, extension, err)
+				}
+				if err := registerFacade(facadeURL); err != nil {
+					return fmt.Errorf("Handlers[category: %q].CommandDeps[name: %q].Extensions[%q]: %w", handler.Category, dep.Name, extension, err)
+				}
+				if err := registerDepManager(facadeURL); err != nil {
+					return fmt.Errorf("Handlers[category: %q].CommandDeps[name: %q].Extensions[%q] manager: %w", handler.Category, dep.Name, extension, err)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func (ext *Extension) getEndpointAndPublicKey(facadeURL string) (message.Endpoint, string, error) {
+	handlerConfig, err := ext.resolveTopologyHandler(facadeURL)
+	if err != nil {
+		return message.Endpoint{}, "", fmt.Errorf("resolveTopologyHandler(%q): %w", facadeURL, err)
+	}
+	ind, ok := handlerConfig.AsIndependentHandler()
+	if !ok {
+		proxyH, ok := handlerConfig.AsProxyHandler()
+		if !ok {
+			return message.Endpoint{}, "", fmt.Errorf("facade %q is not an independent or proxy handler", facadeURL)
+		}
+		ind = proxyH.IndependentHandler
+	}
+
+	publicKey := ""
+	mushroomURL, err := mushroom.Parse(facadeURL)
+	if err != nil {
+		return message.Endpoint{}, "", fmt.Errorf("mushroom.Parse(%q): %w", facadeURL, err)
+	}
+	depService, err := ext.topology().Service(mushroomURL.As(mushroom.SERVICE).AsDereference().String())
+	if err == nil && depService.Parameters != nil {
+		if pk, ok := depService.Parameters[manager.ManagerPublicKeyParam].(string); ok {
+			publicKey = pk
+		}
+	}
+
+	return ind.Endpoint, publicKey, nil
+}
+
 // For every proxy in a command’s chain, figure out who it forwards to,
 // write that into the proxy’s config, save it, and tell the running proxy to reload.
 func (ext *Extension) syncCommandOutbounds() error {
@@ -744,8 +936,8 @@ func (ext *Extension) syncCommandOutbounds() error {
 	}
 
 	for handlerIndex := range serviceConfig.Handlers {
-		handler, _ := serviceConfig.Handlers[handlerIndex].AsIndependentHandler()
-		if handler.Category == config.ServiceManagerCategory || len(handler.CommandDeps) == 0 {
+		handler, ok := handlerIndependentForDeps(serviceConfig.Handlers[handlerIndex])
+		if !ok || handler.Category == config.ServiceManagerCategory || len(handler.CommandDeps) == 0 {
 			continue
 		}
 
@@ -809,7 +1001,7 @@ func (ext *Extension) handlerDepProxyOutboundTargets(handlerConfig config.Handle
 		commandOutbounds[route] = outboundURL
 	}
 
-	handler, ok := handlerConfig.AsIndependentHandler()
+	handler, ok := handlerIndependentForDeps(handlerConfig)
 	if !ok {
 		return "", nil, fmt.Errorf("handler is not an ext handler")
 	}
@@ -907,6 +1099,329 @@ func (ext *Extension) syncCommandProxyOutbound(command string, proxyHandlerUrl s
 		}
 	}
 	return nil
+}
+
+func (ext *Extension) cleanupInproc(needToStart []config.Service) error {
+	tp := ext.topology()
+	serviceConfig, err := tp.Service(ext.mushroomURL.AsDereference().String())
+	if err != nil {
+		return fmt.Errorf("topology.Service('%s'): %w", ext.mushroomURL.AsDereference().String(), err)
+	}
+	if serviceConfig.ModuleUrl == "" {
+		return fmt.Errorf("no mushroom url for service %q", ext.mushroomURL.AsDereference().String())
+	}
+
+	registered, err := getInprocServices(serviceConfig.ModuleUrl)
+	if err != nil {
+		return fmt.Errorf("getInprocServices: %w", err)
+	}
+
+	wantNames := make(map[string]struct{}, len(needToStart))
+	for _, svc := range needToStart {
+		wantNames[svc.Name] = struct{}{}
+	}
+
+	needToRemove := make([]string, 0)
+	for _, name := range registered {
+		if name == "" {
+			continue
+		}
+		svc, err := tp.Service(name)
+		if err != nil {
+			needToRemove = append(needToRemove, name)
+			continue
+		}
+		if _, ok := wantNames[svc.Name]; !ok {
+			needToRemove = append(needToRemove, svc.Name)
+		}
+	}
+
+	if len(needToRemove) == 0 {
+		return nil
+	}
+
+	inprocTopologyBackup, inprocTopologyFileExisted, err := readInprocTopologyFileContent(serviceConfig.ModuleUrl)
+	if err != nil {
+		return fmt.Errorf("readInprocTopologyFileContent: %w", err)
+	}
+
+	edited, err := RemoveInprocTopologyServices(serviceConfig.ModuleUrl, needToRemove)
+	if err != nil {
+		return fmt.Errorf("RemoveInprocTopologyServices: %w", err)
+	}
+	if !edited {
+		return nil
+	}
+
+	remaining, err := getInprocServices(serviceConfig.ModuleUrl)
+	if err != nil {
+		return fmt.Errorf("getInprocServices: %w", err)
+	}
+	if len(remaining) == 0 {
+		var failErr error
+
+		topologyRunning, err := ext.manager.IsServiceRunning(InprocTopologyServiceName)
+		if err != nil {
+			return fmt.Errorf("manager.IsServiceRunning(%q): %w", InprocTopologyServiceName, err)
+		}
+		if topologyRunning {
+			if err := ext.manager.StopService(InprocTopologyServiceName); err != nil {
+				return fmt.Errorf("manager.StopService(%q): %w", InprocTopologyServiceName, err)
+			}
+		}
+
+		if failErr = ext.removeInprocTopologyExtension(&serviceConfig); failErr != nil {
+			goto rollbackInprocTeardown
+		}
+
+		if failErr = tp.RemoveService(InprocTopologyServiceName); failErr != nil {
+			goto rollbackInprocTeardown
+		}
+
+		if failErr = DeleteInprocTopologyFile(serviceConfig.ModuleUrl); failErr != nil {
+			goto rollbackInprocTeardown
+		}
+
+		if _, failErr = RemoveStartInprocTopologyCall(serviceConfig.ModuleUrl); failErr != nil {
+			goto rollbackInprocTeardown
+		}
+		return NeedToRerun("removed %s and inproc-topology wiring; please rebuild and re-run", inprocTopologyFilename)
+
+	rollbackInprocTeardown:
+		if err := restoreInprocTopologyFileContent(serviceConfig.ModuleUrl, inprocTopologyBackup, inprocTopologyFileExisted); err != nil {
+			return fmt.Errorf("%w: rollback restoreInprocTopologyFileContent: %w", failErr, err)
+		}
+		return failErr
+	}
+	return NeedToRerun("reconciled %s; please rebuild and re-run", inprocTopologyFilename)
+}
+
+func (ext *Extension) startInproc() ([]config.Service, error) {
+	tp := ext.topology()
+	// serviceConfig is used to ensure ai extension, or to find the path to the inproc_topology.go
+	serviceConfig, err := tp.Service(ext.mushroomURL.AsDereference().String())
+	if err != nil {
+		return nil, fmt.Errorf("topology.Service('%s'): %w", ext.mushroomURL.AsDereference().String(), err)
+	}
+	if serviceConfig.ModuleUrl == "" {
+		return nil, fmt.Errorf("no mushroom url for service %q", ext.mushroomURL.AsDereference().String())
+	}
+
+	needToImport := make([]config.Service, 0)
+	needToStart := make([]config.Service, 0)
+	services, err := tp.Services()
+	if err != nil {
+		return nil, fmt.Errorf("topology.Services: %w", err)
+	}
+	for _, service := range services {
+		if service.Name == serviceConfig.Name {
+			continue
+		}
+		if !service.IsInproc() {
+			continue
+		}
+		if service.Name == AiServiceName || service.Name == InprocTopologyServiceName {
+			continue
+		}
+		pkgInfo, err := package_url.New(service.ModuleUrl)
+		if err != nil {
+			return nil, fmt.Errorf("package_url.New(%s): %w", service.ModuleUrl, err)
+		}
+		if pkgInfo.IsMain() {
+			if err := pkgInfo.EnsureEditable(); err != nil {
+				if errors.Is(err, package_url.ErrThirdPartyNotEditable) {
+					return nil, fmt.Errorf("%w: fork %q and add a replace directive in go.mod to edit it locally", err, pkgInfo.ImportClause())
+				}
+				return nil, err
+			}
+			asLibInfo, exists, err := MainPackageToLibraryPackage(pkgInfo)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				if err := ext.ensureAiExtension(serviceConfig); err != nil {
+					return nil, err
+				}
+				if err := MainPackageToLibraryAI(nil, pkgInfo, asLibInfo); err != nil {
+					return nil, fmt.Errorf("ai main package to library: %w", err)
+				}
+			}
+
+			service.ModuleUrl = asLibInfo.String()
+			if err := tp.SetService(service); err != nil {
+				return nil, fmt.Errorf("topology.SetService(%q): %w", service.Name, err)
+			}
+			pkgInfo = asLibInfo
+
+			// Find the main module, and update the hardcode module url to the library package url
+			if err := SetHardcodedModuleURL(serviceConfig.ModuleUrl, service.Name, asLibInfo); err != nil {
+				return nil, fmt.Errorf("SetHardcodedModuleURL(%q): %w: update module-url for %q to %q yourself in the host main package", service.Name, err, service.Name, asLibInfo.String())
+			}
+		}
+
+		if importErr := IsInprocIncludedInMain(serviceConfig.ModuleUrl, pkgInfo); importErr != nil {
+			if errors.Is(importErr, ErrNotImported) {
+				needToImport = append(needToImport, service)
+				continue
+			}
+			return nil, fmt.Errorf("IsInprocIncludedInMain(%q): %w", service.Name, importErr)
+		}
+		needToStart = append(needToStart, service)
+	}
+	if len(needToStart) == 0 && len(needToImport) == 0 {
+		return nil, nil
+	}
+
+	if _, err := tp.Service(InprocTopologyServiceName); err != nil {
+		if err := tp.AddService(defaultInprocTopologyExtensionServiceConfig()); err != nil {
+			return needToStart, fmt.Errorf("topology.AddService(%q): %w", InprocTopologyServiceName, err)
+		}
+	}
+	if err := ext.addInprocTopologyExtension(&serviceConfig); err != nil {
+		return needToStart, err
+	}
+
+	if len(needToImport) > 0 {
+		if err := UpdateInprocTopology(serviceConfig.ModuleUrl, needToImport); err != nil {
+			return needToStart, fmt.Errorf("UpdateInprocTopology: %w", err)
+		}
+	}
+
+	topologyRunning, err := ext.manager.IsServiceRunning(InprocTopologyServiceName)
+	if err != nil {
+		return needToStart, fmt.Errorf("manager.IsServiceRunning(%q): %w", InprocTopologyServiceName, err)
+	}
+
+	mainEdited := false
+	if !topologyRunning {
+		contains, err := HostMainSourceContains(serviceConfig.ModuleUrl, startInprocTopologyCall)
+		if err != nil {
+			return needToStart, fmt.Errorf("HostMainSourceContains: %w", err)
+		}
+		if contains {
+			return needToStart, fmt.Errorf("%w: did you change %s?", ErrInprocTopologyPresentNotRunning, inprocTopologyFilename)
+		}
+		mainEdited, err = EnsureStartInprocTopologyCall(serviceConfig.ModuleUrl, serviceConfig.Name)
+		if err != nil {
+			return needToStart, fmt.Errorf("EnsureStartInprocTopologyCall: %w", err)
+		}
+	}
+
+	switch {
+	case mainEdited && len(needToImport) > 0:
+		return needToStart, NeedToRerun("imported inproc services, generated %s, and added startInprocTopology() in %s; please rebuild and re-run", inprocTopologyFilename, serviceConfig.ModuleUrl)
+	case mainEdited && len(needToImport) == 0:
+		return needToStart, NeedToRerun("all inproc services are valid; added startInprocTopology() in %s; please rebuild and re-run", serviceConfig.ModuleUrl)
+	case !mainEdited && len(needToImport) > 0:
+		return needToStart, NeedToRerun("imported inproc services into %s / %s; please re-run the code", serviceConfig.ModuleUrl, inprocTopologyFilename)
+	default:
+		for _, service := range needToStart {
+			if _, err := ext.manager.StartService(service.Name); err != nil {
+				return needToStart, fmt.Errorf("manager.StartService(%q): %w", service.Name, err)
+			}
+			running, err := ext.manager.IsServiceRunning(service.Name, 10)
+			if err != nil {
+				return needToStart, fmt.Errorf("manager.IsServiceRunning(%q): %w", service.Name, err)
+			}
+			if !running {
+				return needToStart, fmt.Errorf("inproc service %q is not running", service.Name)
+			}
+		}
+		return needToStart, nil
+	}
+}
+
+func (ext *Extension) removeInprocTopologyExtension(serviceConfig *config.Service) error {
+	if serviceConfig == nil {
+		return fmt.Errorf("service config is nil")
+	}
+	tp := ext.topology()
+	updated := false
+	for i, dep := range serviceConfig.HandlerDeps {
+		if dep.Name != config.ServiceManagerCategory {
+			continue
+		}
+		filtered := make([]string, 0, len(dep.Extensions))
+		for _, extension := range dep.Extensions {
+			extensionLink, err := tp.GetLink(extension)
+			if err != nil {
+				return fmt.Errorf("topology.GetLink(%q): %w", extension, err)
+			}
+			extensionMushroomURL, err := mushroom.Parse(extensionLink)
+			if err != nil {
+				return fmt.Errorf("mushroom.Parse(%q): %w", extensionLink, err)
+			}
+			svc, err := tp.Service(extensionMushroomURL.AsDereference().String())
+			if err != nil {
+				filtered = append(filtered, extension)
+				continue
+			}
+			if svc.Name == InprocTopologyServiceName {
+				updated = true
+				continue
+			}
+			filtered = append(filtered, extension)
+		}
+		if !updated {
+			return nil
+		}
+		serviceConfig.HandlerDeps[i].Extensions = filtered
+		if err := tp.SetService(*serviceConfig); err != nil {
+			return fmt.Errorf("topology.SetService(%q): %w", serviceConfig.Name, err)
+		}
+		return nil
+	}
+	return nil
+}
+
+// addInprocTopologyExtension adds the inproc-topology handler dep when missing and saves topology.
+func (ext *Extension) addInprocTopologyExtension(serviceConfig *config.Service) error {
+	if serviceConfig == nil {
+		return fmt.Errorf("service config is nil")
+	}
+	tp := ext.topology()
+	link := inprocTopologyExtensionServiceLink()
+	for i, dep := range serviceConfig.HandlerDeps {
+		if dep.Name != config.ServiceManagerCategory {
+			continue
+		}
+		for _, extension := range dep.Extensions {
+			extensionLink, err := tp.GetLink(extension)
+			if err != nil {
+				return fmt.Errorf("topology.GetLink(%q): %w", extension, err)
+			}
+			extensionMushroomURL, err := mushroom.Parse(extensionLink)
+			if err != nil {
+				return fmt.Errorf("mushroom.Parse(%q): %w", extensionLink, err)
+			}
+			svc, err := tp.Service(extensionMushroomURL.AsDereference().String())
+			if err != nil {
+				return fmt.Errorf("topology.Service(%q): %w", extension, err)
+			}
+			if svc.Name == InprocTopologyServiceName {
+				return nil
+			}
+		}
+		serviceConfig.HandlerDeps[i].Extensions = append(dep.Extensions, link)
+		if err := tp.SetService(*serviceConfig); err != nil {
+			return fmt.Errorf("topology.SetService(%q): %w", serviceConfig.Name, err)
+		}
+		return nil
+	}
+
+	serviceConfig.HandlerDeps = append(serviceConfig.HandlerDeps, config.DepService{
+		Name:       config.ServiceManagerCategory,
+		Extensions: []string{link},
+	})
+	if err := tp.SetService(*serviceConfig); err != nil {
+		return fmt.Errorf("topology.SetService(%q): %w", serviceConfig.Name, err)
+	}
+	return nil
+}
+
+func (ext *Extension) ensureAiExtension(serviceConfig config.Service) error {
+	_ = serviceConfig
+	return fmt.Errorf("ai extension is not linked: call the SetHandlerDeps(service.Dependency{Name: service.ServiceManagerCategory, Extensions: []string{%q}})", AiServiceName)
 }
 
 func (ext *Extension) stopIpcServices() error {
