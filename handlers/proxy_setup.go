@@ -843,7 +843,7 @@ func (setup *ProxySetup) onStartProxyHandler(req message.RequestInterface) messa
 	}
 
 	proxified := setup.handlers[Category(category)]
-	if err := setup.startProxyHandler(proxified); err != nil {
+	if err := setup.startProxyHandler(proxified, time.Second); err != nil {
 		return req.Fail(err.Error())
 	}
 
@@ -855,8 +855,8 @@ func (setup *ProxySetup) onStartProxyHandlers(req message.RequestInterface) mess
 		if proxified == nil || proxified.handler == nil || proxified.running {
 			continue
 		}
-		if err := setup.startProxyHandler(proxified); err != nil {
-			return req.Fail(fmt.Sprintf("start proxy handler(%s): %v", category, err))
+		if err := setup.startProxyHandler(proxified, time.Second); err != nil {
+			return req.Fail(fmt.Sprintf("setup.startProxyHandler(%s): %v", category, err))
 		}
 	}
 
@@ -884,7 +884,7 @@ func (setup *ProxySetup) onStopProxyHandlers(req message.RequestInterface) messa
 			continue
 		}
 		if err := setup.stopProxyHandler(proxified); err != nil {
-			return req.Fail(fmt.Sprintf("stop proxy handler(%s): %v", category, err))
+			return req.Fail(fmt.Sprintf("setup.stopProxyHandler(%s): %v", category, err))
 		}
 	}
 
@@ -898,12 +898,15 @@ func (setup *ProxySetup) onCloseProxyHandlers(req message.RequestInterface) mess
 	return req.Ok(datatype.New())
 }
 
-func (setup *ProxySetup) startProxyHandler(proxified *ProxifiedHandler) error {
+func (setup *ProxySetup) startProxyHandler(proxified *ProxifiedHandler, controlTimeout time.Duration) error {
 	if proxified == nil || proxified.handler == nil {
 		return fmt.Errorf("No proxified handler was set, please call %s command to set it first", SetProxyHandlerCommand)
 	}
 	if proxified.running {
 		return fmt.Errorf("proxified handler is already running")
+	}
+	if controlTimeout <= 0 {
+		controlTimeout = time.Second
 	}
 	if len(proxified.outboundClients) == 0 {
 		outboundClients, err := setup.newOutboundClients(proxified.proxyConfig)
@@ -918,19 +921,18 @@ func (setup *ProxySetup) startProxyHandler(proxified *ProxifiedHandler) error {
 		}
 	}
 	if proxified.wasStarted {
-		controlClient, err := newHandlerControlClient(proxified.handler)
+		controlClient, err := newHandlerControlClient(proxified.handler, controlTimeout)
 		if err != nil {
-			return fmt.Errorf("proxified handler Start: %v", err)
+			return fmt.Errorf("new handler control client: %v", err)
 		}
 		defer controlClient.Close()
 		if _, err = controlClient.StartHandler(); err != nil {
-			return fmt.Errorf("proxified handler Start: %v", err)
+			return fmt.Errorf("handler control.StartHandler: %v", err)
 		}
 	} else if err := proxified.handler.Start(); err != nil {
 		return fmt.Errorf("proxified handler Start: %v", err)
-	} else {
-		proxified.wasStarted = true
 	}
+	proxified.wasStarted = true
 	proxified.running = true
 
 	return nil
@@ -946,6 +948,7 @@ func (setup *ProxySetup) stopProxyHandler(proxified *ProxifiedHandler) error {
 	if err := proxified.handler.Close(); err != nil {
 		return fmt.Errorf("proxified handler Close: %v", err)
 	}
+	proxified.wasStarted = false
 	if err := closeOutboundClients(proxified.outboundClients); err != nil {
 		return fmt.Errorf("outbound clients Close: %v", err)
 	}
@@ -1343,10 +1346,13 @@ func newProxyHandler(handlerType topologyConfig.HandlerType) (protocolHandler.In
 	}
 }
 
-func newHandlerControlClient(handler protocolHandler.Interface) (*protocolClient.Control, error) {
+func newHandlerControlClient(handler protocolHandler.Interface, controlTimeout time.Duration) (*protocolClient.Control, error) {
 	endpoint := handler.Endpoint()
 	if endpoint == (message.Endpoint{}) {
 		return nil, fmt.Errorf("handler endpoint is empty")
+	}
+	if controlTimeout <= 0 {
+		controlTimeout = time.Second
 	}
 
 	controlEndpoint := protocolHandler.NewInternalControlEndpoint(endpoint)
@@ -1354,7 +1360,7 @@ func newHandlerControlClient(handler protocolHandler.Interface) (*protocolClient
 	if err != nil {
 		return nil, fmt.Errorf("client.NewControl('%s'): %w", controlEndpoint.Id, err)
 	}
-	controlClient.Timeout(time.Second)
+	controlClient.Timeout(controlTimeout)
 	controlClient.Attempt(1)
 
 	return controlClient, nil
