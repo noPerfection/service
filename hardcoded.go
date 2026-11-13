@@ -449,6 +449,10 @@ func setHandlerCommandDep(handler config.Handler, dep config.DepService) config.
 		proxyHandler.CommandDeps = setDepService(proxyHandler.CommandDeps, dep)
 		return proxyHandler
 	}
+	if extensionHandler, ok := handler.AsExtensionHandler(); ok {
+		extensionHandler.CommandDeps = setDepService(extensionHandler.CommandDeps, dep)
+		return extensionHandler
+	}
 	if independentHandler, ok := handler.AsIndependentHandler(); ok {
 		independentHandler.CommandDeps = setDepService(independentHandler.CommandDeps, dep)
 		return independentHandler
