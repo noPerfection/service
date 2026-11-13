@@ -1172,8 +1172,15 @@ func (m *NodeHandshake) requestSecureOutbounds(contextURL string, con *ManagerCo
 			}
 			continue
 		}
+		prevKey := m.publicKeys[routeTopology.As(mushroom.HANDLER).String()]
+		if prevKey != "" && pubKey != prevKey {
+			zap.AuthCurveRemove(outbound.depURL.As(mushroom.HANDLER).String(), prevKey, routeTopology.As(mushroom.HANDLER))
+		}
 		m.publicKeys[routeTopology.As(mushroom.HANDLER).String()] = pubKey
-		zap.AuthCurveAdd(outbound.depURL.As(mushroom.HANDLER).String(), pubKey, routeTopology.As(mushroom.HANDLER))
+		if pubKey != "" {
+			zap.AuthCurveAdd(outbound.depURL.As(mushroom.HANDLER).String(), pubKey, routeTopology.As(mushroom.HANDLER))
+		}
+
 		outbound.status.Set(STATUS_ROUTE_SECURED)
 		outbound.cacheHash = m.computeOutboundCacheHash(routeTopology, outbound.depURL, outbound.hmac)
 	}
