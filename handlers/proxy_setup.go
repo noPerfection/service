@@ -614,12 +614,27 @@ func (setup *ProxySetup) onCommands(req message.RequestInterface) message.ReplyI
 	return req.Ok(datatype.New().Set("commands", commands))
 }
 
-func (setup *ProxySetup) proxifiedHandlerControl(category Category) (*protocolClient.Control, error) {
+func controlTimeoutFromParams(params datatype.KeyValue, fallback time.Duration) time.Duration {
+	if params == nil {
+		return fallback
+	}
+	v, ok := params["timeout"]
+	if !ok {
+		return fallback
+	}
+	ns, ok := v.(uint64)
+	if !ok || ns == 0 {
+		return fallback
+	}
+	return time.Duration(ns)
+}
+
+func (setup *ProxySetup) proxifiedHandlerControl(category Category, controlTimeout time.Duration) (*protocolClient.Control, error) {
 	proxified := setup.handlers[category]
 	if proxified == nil || proxified.handler == nil {
 		return nil, fmt.Errorf("handler of %s category is not found", category)
 	}
-	return newHandlerControlClient(proxified.handler)
+	return newHandlerControlClient(proxified.handler, controlTimeout)
 }
 
 func (setup *ProxySetup) onRequireSecureHandler(req message.RequestInterface) message.ReplyInterface {
@@ -627,6 +642,7 @@ func (setup *ProxySetup) onRequireSecureHandler(req message.RequestInterface) me
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('category'): %v", err))
 	}
+	controlTimeout := controlTimeoutFromParams(req.RouteParameters(), time.Second)
 
 	proxified := setup.handlers[Category(category)]
 	if proxified == nil || proxified.handler == nil {
@@ -640,12 +656,12 @@ func (setup *ProxySetup) onRequireSecureHandler(req message.RequestInterface) me
 
 	if proxified.running {
 		if err := setup.stopProxyHandler(proxified); err != nil {
-			return req.Fail(fmt.Sprintf("stop proxy handler(%s): %v", category, err))
+			return req.Fail(fmt.Sprintf("setup.stopProxyHandler(%s): %v", category, err))
 		}
 	}
 	proxified.handler.Secure(proxified.handlerSecret)
-	if err := setup.startProxyHandler(proxified); err != nil {
-		return req.Fail(fmt.Sprintf("start proxy handler(%s): %v", category, err))
+	if err := setup.startProxyHandler(proxified, controlTimeout); err != nil {
+		return req.Fail(fmt.Sprintf("setup.startProxyHandler(%s): %v", category, err))
 	}
 
 	pubKey := proxified.handlerPublicKey
@@ -662,7 +678,8 @@ func (setup *ProxySetup) onRequireInboundWhitelist(req message.RequestInterface)
 		return req.Fail("command is required")
 	}
 
-	controlClient, err := setup.proxifiedHandlerControl(Category(category))
+	controlTimeout := controlTimeoutFromParams(req.RouteParameters(), time.Second)
+	controlClient, err := setup.proxifiedHandlerControl(Category(category), controlTimeout)
 	if err != nil {
 		return req.Fail(err.Error())
 	}
