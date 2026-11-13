@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/noPerfection/datatype"
 	"github.com/noPerfection/log"
@@ -23,12 +24,14 @@ type Extension struct {
 	*handlers.Setup
 	*WithHardcodedTopology
 	*TopologyConnection
-	rawMushroomURL string
-	mushroomURL    mushroom.TopologyURL
-	blocker        *sync.WaitGroup
-	manager        *manager.Manager // manage this service from other parts
-	logger         *log.Logger
-	ipcStarted     map[string]struct{}
+	rawMushroomURL                 string
+	mushroomURL                    mushroom.TopologyURL
+	blocker                        *sync.WaitGroup
+	manager                        *manager.Manager // manage this service from other parts
+	logger                         *log.Logger
+	ipcStarted                     map[string]struct{}
+	pendingHandshakeInterval       time.Duration
+	pendingHandshakeRequestTimeout time.Duration
 }
 
 // Follows pkg:golang/github.com/noPerfection/service?object=Service&root=no_perfection.go
@@ -47,6 +50,18 @@ func (extension *Extension) AsExtension() (*Extension, bool) {
 		return nil, false
 	}
 	return extension, true
+}
+
+// SetHandshakeInterval sets how often this extension's background handshake runs.
+// A given interval must be between 50ms and 5 minutes.
+func (extension *Extension) SetHandshakeInterval(interval time.Duration) {
+	extension.pendingHandshakeInterval = interval
+}
+
+// SetHandshakeRequestTimeout sets the per-request timeout for handshake RPCs to dependency managers.
+// Zero clears the override (protocol-based default applies).
+func (extension *Extension) SetHandshakeRequestTimeout(timeout time.Duration) {
+	extension.pendingHandshakeRequestTimeout = timeout
 }
 
 // NewExt returns an extension service instance.
@@ -79,11 +94,13 @@ func NewExt(params ...any) (*Extension, error) {
 	}
 
 	ext := &Extension{
-		Setup:                 handlers.NewSetup(),
-		WithHardcodedTopology: NewHardcodedTopologies(mushroomURL),
-		TopologyConnection:    newTopologyConnection(),
-		rawMushroomURL:        mushroomURL,
-		logger:                nil,
+		Setup:                          handlers.NewSetup(),
+		WithHardcodedTopology:          NewHardcodedTopologies(mushroomURL),
+		TopologyConnection:             newTopologyConnection(),
+		rawMushroomURL:                 mushroomURL,
+		logger:                         nil,
+		pendingHandshakeInterval:       -1,
+		pendingHandshakeRequestTimeout: -1,
 	}
 
 	return ext, nil
@@ -216,6 +233,8 @@ func (ext *Extension) ensureServiceManager() error {
 	if err := ext.manager.SetLogger(ext.logger); err != nil {
 		return fmt.Errorf("manager.SetLogger: %w", err)
 	}
+	ext.manager.SetHandshakeInterval(ext.pendingHandshakeInterval)
+	ext.manager.SetHandshakeRequestTimeout(ext.pendingHandshakeRequestTimeout)
 
 	if err := ext.addAllowedManagerClients(serviceConfig); err != nil {
 		return fmt.Errorf("addAllowedManagerClients: %w", err)

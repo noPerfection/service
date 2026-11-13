@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/noPerfection/datatype"
 	"github.com/noPerfection/log"
@@ -24,6 +25,10 @@ type Proxy struct {
 	mushroomURL mushroom.TopologyURL
 	blocker     *sync.WaitGroup
 	manager     *manager.ProxyManager // manage this proxy from other parts
+aiClient                       *AiClient
+	ipcStarted                     map[string]struct{}
+	pendingHandshakeInterval       time.Duration
+	pendingHandshakeRequestTimeout time.Duration
 }
 
 func (proxy *Proxy) dereference() string {
@@ -60,10 +65,12 @@ func NewProxy(name string) (*Proxy, error) {
 	setup := handlers.NewProxyHandlers(name)
 
 	proxy := Proxy{
-		ProxySetup:            setup,
-		WithHardcodedTopology: NewHardcodedTopologies(name),
-		TopologyConnection:    newTopologyConnection(),
-		name:                  name,
+		ProxySetup:                     setup,
+		WithHardcodedTopology:          NewHardcodedTopologies(name),
+		TopologyConnection:             newTopologyConnection(),
+		name:                           name,
+pendingHandshakeInterval:       -1,
+		pendingHandshakeRequestTimeout: -1,
 	}
 
 	return &proxy, nil
@@ -93,6 +100,18 @@ func (proxy *Proxy) EnableLogger(enable bool) error {
 	}
 
 	return nil
+}
+
+// SetHandshakeInterval sets how often this proxy's background handshake runs.
+// A given interval must be between 50ms and 5 minutes.
+func (proxy *Proxy) SetHandshakeInterval(interval time.Duration) {
+	proxy.pendingHandshakeInterval = interval
+}
+
+// SetHandshakeRequestTimeout sets the per-request timeout for handshake RPCs to dependency managers.
+// Zero clears the override (protocol-based default applies).
+func (proxy *Proxy) SetHandshakeRequestTimeout(timeout time.Duration) {
+	proxy.pendingHandshakeRequestTimeout = timeout
 }
 
 // Type returns the configuration type for a proxy service.
@@ -146,6 +165,12 @@ func (proxy *Proxy) ensureServiceManager() error {
 		}
 	}
 
+	if proxy.manager != nil && proxy.manager.ServiceName() == serviceConfig.Name {
+		proxy.manager.SetHandshakeInterval(proxy.pendingHandshakeInterval)
+		proxy.manager.SetHandshakeRequestTimeout(proxy.pendingHandshakeRequestTimeout)
+		return nil
+	}
+
 	var secretKey string
 	if serviceConfig.Parameters != nil {
 		if v, ok := serviceConfig.Parameters[ManagerSecretKeyParameter]; ok {
@@ -157,7 +182,10 @@ func (proxy *Proxy) ensureServiceManager() error {
 	if err != nil {
 		return fmt.Errorf("manager.NewProxyManager: %w", err)
 	}
+
 	proxy.manager = m
+	proxy.manager.SetHandshakeInterval(proxy.pendingHandshakeInterval)
+	proxy.manager.SetHandshakeRequestTimeout(proxy.pendingHandshakeRequestTimeout)
 	if err := proxy.addAllowedManagerClients(serviceConfig); err != nil {
 		return fmt.Errorf("addAllowedManagerClients: %w", err)
 	}

@@ -69,8 +69,8 @@ func handlerControlTimeout(service config.Service) time.Duration {
 
 // handshakeRequestTimeoutByProtocol covers callee onWhitelistCaller work across multiple handler control/setup round-trips.
 func handshakeRequestTimeoutByProtocol(protocol string) time.Duration {
-	timeout := probeTimeout(protocol) * 6
-	min := topology.DefaultTimeout * 2
+	timeout := probeTimeout(protocol)
+	min := topology.DefaultTimeout
 	if timeout < min {
 		timeout = min
 	}
@@ -79,17 +79,27 @@ func handshakeRequestTimeoutByProtocol(protocol string) time.Duration {
 
 // handshakeRequestTimeout covers callee onWhitelistCaller work across multiple handler control/setup round-trips.
 func handshakeRequestTimeout(service config.Service) time.Duration {
-	timeout := handlerControlTimeout(service) * 6
-	min := topology.DefaultTimeout * 2
+	timeout := handlerControlTimeout(service)
+	min := topology.DefaultTimeout
 	if timeout < min {
 		timeout = min
 	}
 	return timeout
 }
 
-func probeServiceRunning(node *topology.Client, serviceURL mushroom.TopologyURL) (bool, error) {
+func resolveProbeServiceTimeout(probeLimit ...time.Duration) time.Duration {
+	if len(probeLimit) == 0 || probeLimit[0] <= 0 {
+		return topology.DefaultTimeout
+	}
+	if probeLimit[0] > topology.DefaultTimeout {
+		return topology.DefaultTimeout
+	}
+	return probeLimit[0]
+}
+
+func probeServiceRunning(node *topology.Client, serviceURL mushroom.TopologyURL, probeLimit ...time.Duration) (bool, error) {
 	node.Attempt(1)
-	node.Timeout(topology.DefaultTimeout)
+	node.Timeout(resolveProbeServiceTimeout(probeLimit...))
 	running, err := node.Request(&message.Request{
 		Command:    topology.IsServiceRunning,
 		Parameters: datatype.New().Set("service", serviceURL.As(mushroom.SERVICE).AsDereference().String()),

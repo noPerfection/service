@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/noPerfection/datatype"
 	"github.com/noPerfection/log"
@@ -35,13 +36,15 @@ type Independent struct {
 	*handlers.Setup
 	*WithHardcodedTopology
 	*TopologyConnection
-	rawMushroomURL string
-	mushroomURL    mushroom.TopologyURL
-	blocker        *sync.WaitGroup
-	manager        *manager.Manager // manage this service from other parts
-	logger         *log.Logger
-	aiClient       *AiClient
-	ipcStarted     map[string]struct{}
+	rawMushroomURL                 string
+	mushroomURL                    mushroom.TopologyURL
+	blocker                        *sync.WaitGroup
+	manager                        *manager.Manager // manage this service from other parts
+	logger                         *log.Logger
+	aiClient                       *AiClient
+	ipcStarted                     map[string]struct{}
+	pendingHandshakeInterval       time.Duration
+	pendingHandshakeRequestTimeout time.Duration
 }
 
 // Follows pkg:golang/github.com/noPerfection/service?object=Service&root=no_perfection.go
@@ -60,6 +63,19 @@ func (independent *Independent) AsProxy() (*Proxy, bool) {
 
 func (independent *Independent) AsExtension() (*Extension, bool) {
 	return nil, false
+}
+
+// SetHandshakeInterval sets how often this service's background handshake runs.
+// With no argument, the interval returns to the default.
+// A given interval must be between 50ms and 5 minutes.
+func (independent *Independent) SetHandshakeInterval(interval time.Duration) {
+	independent.pendingHandshakeInterval = interval
+}
+
+// SetHandshakeRequestTimeout sets the per-request timeout for handshake RPCs to dependency managers.
+// Zero clears the override (protocol-based default applies).
+func (independent *Independent) SetHandshakeRequestTimeout(timeout time.Duration) {
+	independent.pendingHandshakeRequestTimeout = timeout
 }
 
 // New returns an independent service instance.
@@ -92,12 +108,14 @@ func New(params ...any) (*Independent, error) {
 	}
 
 	independent := &Independent{
-		Setup:                 handlers.NewSetup(),
-		WithHardcodedTopology: NewHardcodedTopologies(mushroomURL),
-		TopologyConnection:    newTopologyConnection(),
-		rawMushroomURL:        mushroomURL,
-		mushroomURL:           mushroom.TopologyURL{},
-		logger:                nil,
+		Setup:                          handlers.NewSetup(),
+		WithHardcodedTopology:          NewHardcodedTopologies(mushroomURL),
+		TopologyConnection:             newTopologyConnection(),
+		rawMushroomURL:                 mushroomURL,
+		mushroomURL:                    mushroom.TopologyURL{},
+		logger:                         nil,
+		pendingHandshakeInterval:       -1,
+		pendingHandshakeRequestTimeout: -1,
 	}
 
 	return independent, nil
@@ -236,6 +254,8 @@ func (independent *Independent) ensureServiceManager() error {
 	if err := independent.manager.SetLogger(independent.logger); err != nil {
 		return fmt.Errorf("manager.SetLogger: %w", err)
 	}
+	independent.manager.SetHandshakeInterval(independent.pendingHandshakeInterval)
+	independent.manager.SetHandshakeRequestTimeout(independent.pendingHandshakeRequestTimeout)
 
 	if err := independent.addAllowedManagerClients(serviceConfig); err != nil {
 		return fmt.Errorf("addAllowedManagerClients: %w", err)
@@ -851,6 +871,42 @@ func (independent *Independent) addInprocTopologyExtension(serviceConfig *config
 	if err := tp.SetService(*serviceConfig); err != nil {
 		return fmt.Errorf("topology.SetService(%q): %w", serviceConfig.Name, err)
 	}
+	return nil
+}
+
+// ensureAiExtension ensures that the ai extension is running and connected.
+// If so, it sets the independent.aiClient to connect to the ai extension.
+func (independent *Independent) ensureAiExtension(serviceConfig config.Service) error {
+	if independent.aiClient != nil {
+		return nil
+	}
+	aiServiceConfig, hasAiDep := independent.getAiExtensionFromConfig(serviceConfig)
+	if !hasAiDep {
+		return fmt.Errorf("ai extension is not linked: call the SetHandlerDeps(service.Dependency{Name: service.ServiceManagerCategory, Extensions: []string{%q}})", AiServiceName)
+	}
+
+	running, err := independent.manager.IsServiceRunning(aiServiceConfig.Name)
+	if err != nil {
+		return fmt.Errorf("manager.IsServiceRunning(%q): %w", aiServiceConfig.Name, err)
+	}
+	if !running {
+		return fmt.Errorf("ai extension is not running: add ai, _ := service.NewAiService() in your main(), then call ai.Start()")
+	}
+
+	handler, err := aiServiceConfig.HandlerByCategory(DefaultHandlerCategory)
+	if err != nil {
+		return fmt.Errorf("ai handler: %w", err)
+	}
+	indHandler, ok := handler.AsIndependentHandler()
+	if !ok {
+		return fmt.Errorf("ai handler is not an independent handler")
+	}
+
+	client, err := NewAiClient(indHandler.Endpoint)
+	if err != nil {
+		return err
+	}
+	independent.aiClient = client
 	return nil
 }
 

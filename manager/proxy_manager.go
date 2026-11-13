@@ -46,15 +46,11 @@ type ProxyManager struct {
 	// service url -> secret cached
 	inboundSecrets map[string]string
 	// service url -> secret
-	outboundSecrets         map[string]string
-	handshakeStop           chan struct{}
-	handshakeDone           sync.WaitGroup
-	handshakeBackgroundOnce sync.Once
-	handshakeInterval       time.Duration
-	handshakeMu             sync.Mutex
-	inbounds                map[string]map[string][]string
-	outbounds               map[string]map[string]string
-	whitelistedOutbounds    map[string]struct{}
+	outboundSecrets                map[string]string
+	inbounds                       map[string]map[string][]string
+	outbounds                      map[string]map[string]string
+	pendingHandshakeInterval       time.Duration
+	pendingHandshakeRequestTimeout time.Duration
 }
 
 // NewProxyManager creates a manager for a proxy service.
@@ -100,19 +96,18 @@ func NewProxyManager(serviceName string, managerEndpoint message.Endpoint, secre
 	handler := protocolHandler.NewReplier()
 
 	h := &ProxyManager{
-		Interface:            handler,
-		NodeHandshake:        nil,
-		topology:             topologyClient,
-		setup:                proxyHandlersClient,
-		serviceName:          serviceName,
-		secretKey:            sec,
-		pubKey:               pub,
-		inboundSecrets:       make(map[string]string),
-		outboundSecrets:      make(map[string]string),
-		handshakeInterval:    defaultHandshakeInterval,
-		inbounds:             make(map[string]map[string][]string),
-		outbounds:            make(map[string]map[string]string),
-		whitelistedOutbounds: make(map[string]struct{}),
+		Interface:                      handler,
+		NodeHandshake:                  nil,
+		topology:                       topologyClient,
+		setup:                          proxyHandlersClient,
+		serviceName:                    serviceName,
+		secretKey:                      sec,
+		pubKey:                         pub,
+		outboundSecrets:                make(map[string]string),
+		inbounds:                       make(map[string]map[string][]string),
+		outbounds:                      make(map[string]map[string]string),
+		pendingHandshakeInterval:       -1,
+		pendingHandshakeRequestTimeout: -1,
 	}
 
 	handler.SetEndpoint(managerEndpoint)
@@ -123,6 +118,21 @@ func NewProxyManager(serviceName string, managerEndpoint message.Endpoint, secre
 // PublicKey returns the CURVE public key for this proxy manager's handler.
 func (m *ProxyManager) PublicKey() string {
 	return m.pubKey
+}
+
+// ServiceName is the topology service name this manager was created for.
+func (m *ProxyManager) ServiceName() string {
+	return m.serviceName
+}
+
+// SetHandshakeInterval sets how often the background handshake runs.
+func (m *ProxyManager) SetHandshakeInterval(interval time.Duration) {
+	m.pendingHandshakeInterval = interval
+}
+
+// SetHandshakeRequestTimeout sets the per-request timeout for handshake RPCs to dependency managers.
+func (m *ProxyManager) SetHandshakeRequestTimeout(timeout time.Duration) {
+	m.pendingHandshakeRequestTimeout = timeout
 }
 
 func proxyManagerWhitelistCommands() []string {
@@ -608,12 +618,15 @@ func (m *ProxyManager) proxySetupRequireSecure(category string, timeout time.Dur
 	return pubKey, nil
 }
 
-func (m *ProxyManager) proxySetupRequireInboundWhitelist(category, cmd, secret string) error {
+func (m *ProxyManager) proxySetupRequireInboundWhitelist(category, cmd, secret string, timeout time.Duration) error {
 	params := datatype.New().
 		Set("category", category).
 		Set("command", cmd)
 	if secret != "" {
 		params.Set("secret", secret)
+	}
+	if timeout > 0 {
+		params.Set("timeout", uint64(timeout))
 	}
 
 	reply, err := m.proxySetupRoundTrip(&message.Request{
@@ -1141,7 +1154,7 @@ func (m *ProxyManager) requireHandlerSecureOutbound(handlerCategory string, cont
 }
 
 func (m *ProxyManager) requireHandlerWhitelist(handlerCategory string, cmd string, secret string, controlTimeout time.Duration) error {
-	return nil
+	return m.proxySetupRequireInboundWhitelist(handlerCategory, cmd, secret, controlTimeout)
 }
 
 func (m *ProxyManager) selfService() (config.Service, error) {
@@ -1403,6 +1416,16 @@ func (m *ProxyManager) Start() error {
 		return fmt.Errorf("NewHandshake: %w", err)
 	}
 	m.NodeHandshake = nodeHandshake
+	if m.pendingHandshakeInterval != -1 {
+		if err := m.NodeHandshake.setHandshakeInterval(m.pendingHandshakeInterval); err != nil {
+			return fmt.Errorf("setHandshakeInterval: %w", err)
+		}
+	}
+	if m.pendingHandshakeRequestTimeout != -1 {
+		if err := m.NodeHandshake.setHandshakeRequestTimeout(m.pendingHandshakeRequestTimeout); err != nil {
+			return fmt.Errorf("setHandshakeRequestTimeout: %w", err)
+		}
+	}
 	if !m.Interface.IsRouteExist(WhitelistCaller) {
 		if err := m.Interface.Route(WhitelistCaller, m.NodeHandshake.onWhitelistCaller); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, WhitelistCaller, err)

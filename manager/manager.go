@@ -118,9 +118,11 @@ type Manager struct {
 	pubKey          string
 	mu              sync.Mutex
 	// manager url (dep service derefence) -> HMAC secret
-	outboundHmacSecrets map[string]string
-	selfServiceName     string
-	logger              *log.Logger
+	outboundHmacSecrets            map[string]string
+	selfServiceName                string
+	logger                         *log.Logger
+pendingHandshakeInterval       time.Duration
+	pendingHandshakeRequestTimeout time.Duration
 }
 
 // New creates a manager for an independent service.
@@ -154,13 +156,15 @@ func New(serviceURL mushroom.TopologyURL, managerEndpoint message.Endpoint, secr
 	handler := protocolHandler.NewReplier()
 
 	h := &Manager{
-		Interface:           handler,
-		handlerControls:     make(map[string]*client.Control),
-		topology:            topology,
-		serviceURL:          serviceURL,
-		curveSecretKey:      sec,
-		pubKey:              pub,
-		outboundHmacSecrets: make(map[string]string),
+		Interface:                      handler,
+		handlerControls:                make(map[string]*client.Control),
+		topology:                       topology,
+		serviceURL:                     serviceURL,
+		curveSecretKey:                 sec,
+		pubKey:                         pub,
+		outboundHmacSecrets:            make(map[string]string),
+		pendingHandshakeInterval:       -1,
+		pendingHandshakeRequestTimeout: -1,
 	}
 	nodeHandshake, err := NewHandshake(serviceURL.New(config.ServiceManagerCategory), topology, h)
 	if err != nil {
@@ -176,6 +180,18 @@ func New(serviceURL mushroom.TopologyURL, managerEndpoint message.Endpoint, secr
 // PublicKey returns the CURVE public key for this manager's handler.
 func (m *Manager) PublicKey() string {
 	return m.pubKey
+}
+
+// SetHandshakeInterval sets how often the background handshake runs.
+// A given interval must be between 50ms and 5 minutes.
+func (m *Manager) SetHandshakeInterval(interval time.Duration) {
+	m.pendingHandshakeInterval = interval
+}
+
+// SetHandshakeRequestTimeout sets the per-request timeout for handshake RPCs to dependency managers.
+// Zero clears the override (protocol-based default applies).
+func (m *Manager) SetHandshakeRequestTimeout(timeout time.Duration) {
+	m.pendingHandshakeRequestTimeout = timeout
 }
 
 func managerWhitelistCommands() []string {
@@ -934,6 +950,16 @@ func (m *Manager) Start() error {
 
 	if err := m.Interface.Start(); err != nil {
 		return fmt.Errorf("this manager.Start: %w", err)
+	}
+	if m.pendingHandshakeInterval != -1 {
+		if err := m.NodeHandshake.setHandshakeInterval(m.pendingHandshakeInterval); err != nil {
+			return fmt.Errorf("setHandshakeInterval: %w", err)
+		}
+	}
+	if m.pendingHandshakeRequestTimeout != -1 {
+		if err := m.NodeHandshake.setHandshakeRequestTimeout(m.pendingHandshakeRequestTimeout); err != nil {
+			return fmt.Errorf("setHandshakeRequestTimeout: %w", err)
+		}
 	}
 	if err := m.NodeHandshake.start(); err != nil {
 		return fmt.Errorf("NodeHandshake.start: %w", err)

@@ -17,6 +17,14 @@ import (
 	"github.com/noPerfection/topology/config"
 )
 
+const (
+	defaultHandshakeInterval = 5 * time.Second
+	// even inproc or ipc or tcp in same machine takes up 50ms for communication.
+	// handshake at least does a one request which will be about 50ms.
+	minHandshakeInterval = 100 * time.Millisecond
+	maxHandshakeInterval = 5 * time.Minute
+)
+
 type ManagerInterface interface {
 	routeInboundsTopology() *topology.Client
 	routeInboundsServiceDeref() (string, error)
@@ -59,7 +67,9 @@ type NodeHandshake struct {
 	handshakeDone           sync.WaitGroup
 	handshakeBackgroundOnce sync.Once
 	handshakeInterval       time.Duration
-	handshakeMu             sync.Mutex
+	// handshakeRequestTimeout, if > 0, overrides handshakeRequestTimeoutByProtocol for dependency
+	// manager client calls (setManagerClient, evaluateStatus). Otherwise the protocol-based default is used.
+	handshakeRequestTimeout time.Duration
 }
 
 // outboundSecureItem is one route inside a SecureOutbounds request.
@@ -105,6 +115,50 @@ func NewHandshake(serviceURL mushroom.TopologyURL, topology *topology.Client, ma
 	h.publicKeys[serviceURL.As(mushroom.HANDLER).String()] = h.managerSelf.PublicKey()
 
 	return h, nil
+}
+
+func resolveHandshakeInterval(interval ...time.Duration) (time.Duration, error) {
+	if len(interval) > 1 {
+		return 0, fmt.Errorf("SetHandshakeInterval: expected at most one interval")
+	}
+	if len(interval) == 0 {
+		return defaultHandshakeInterval, nil
+	}
+	d := interval[0]
+	if d < minHandshakeInterval || d > maxHandshakeInterval {
+		return 0, fmt.Errorf("handshake interval %s must be between %s and %s", d, minHandshakeInterval, maxHandshakeInterval)
+	}
+	return d, nil
+}
+
+func (m *NodeHandshake) setHandshakeInterval(interval time.Duration) error {
+	if m == nil {
+		return fmt.Errorf("handshake is nil")
+	}
+	chosen, err := resolveHandshakeInterval(interval)
+	if err != nil {
+		return err
+	}
+	m.handshakeInterval = chosen
+	return nil
+}
+
+func (m *NodeHandshake) setHandshakeRequestTimeout(timeout time.Duration) error {
+	if m == nil {
+		return fmt.Errorf("handshake is nil")
+	}
+	if timeout < 0 {
+		return fmt.Errorf("handshake request timeout must be non-negative")
+	}
+	m.handshakeRequestTimeout = timeout
+	return nil
+}
+
+func (m *NodeHandshake) effectiveHandshakeRequestTimeout(protocol string) time.Duration {
+	if m != nil && m.handshakeRequestTimeout > 0 {
+		return m.handshakeRequestTimeout
+	}
+	return handshakeRequestTimeoutByProtocol(protocol)
 }
 
 func (h *NodeHandshake) SetLogger(parent *log.Logger) {
@@ -973,7 +1027,7 @@ func (m *NodeHandshake) setManagerClient(depStatus *ServiceStatus) error {
 		node.Socket.Allow(m.publicKeys[depStatus.serviceURL.String()])
 	}
 	node.Socket.Secure(m.managerSelf.getCurveSecret())
-	node.Timeout(handshakeRequestTimeoutByProtocol(depStatus.protocol))
+	node.Timeout(m.effectiveHandshakeRequestTimeout(depStatus.protocol))
 	node.Attempt(1)
 
 	if depStatus.managerCon.hmac != "" {
@@ -1211,7 +1265,7 @@ func (m *NodeHandshake) requestSecureOutbounds(contextURL string, con *ManagerCo
 
 func (m *NodeHandshake) evaluateStatus(node *topology.Client, contextURL string, depStatus *ServiceStatus) (ServiceStatusMsg, error) {
 	node.Attempt(1)
-	node.Timeout(handshakeRequestTimeoutByProtocol(depStatus.protocol))
+	node.Timeout(m.effectiveHandshakeRequestTimeout(depStatus.protocol))
 	rep, err := node.Request(&message.Request{
 		Command: EvaluateStatus,
 		Parameters: datatype.New().
