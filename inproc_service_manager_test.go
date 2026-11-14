@@ -75,13 +75,15 @@ func TestInprocessDepNumberIncludesManagerHandlerDep(t *testing.T) {
 		message.NewEndpoint("main", 0),
 		message.NewEndpoint("custom-service_manager", 0),
 	)))
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
-	require.NoError(t, independent.topologyHandler.AddService(testAiExtensionServiceConfig()))
+	_, err = independent.addServiceConfigs(independent.topology())
+	require.NoError(t, err)
+	_, err = independent.topologyHandler.AddService(testAiExtensionServiceConfig())
+	require.NoError(t, err)
 	require.NoError(t, independent.SetHandlerDeps(topologyConfig.DepService{
 		Name:       ServiceManagerCategory,
 		Extensions: []string{aiExtensionServiceLink()},
 	}))
-	require.NoError(t, independent.addHardcodedHandlerDepsToTopology(independent.topology()))
+	require.NoError(t, independent.addHandlerDeps(independent.topology()))
 
 	inprocServices, err := independent.topologyHandler.InprocessDepNumber("custom-service")
 	require.NoError(t, err)
@@ -98,7 +100,8 @@ func TestInprocessDepNumberSkipsNonInprocManagerHandlerDep(t *testing.T) {
 		message.NewEndpoint("main", 0),
 		message.NewEndpoint("custom-service_manager", 0),
 	)))
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+	require.NoError(t, err)
 
 	remoteAI := testAiExtensionServiceConfig()
 	remoteAI.Handlers = []topologyConfig.Handler{
@@ -115,14 +118,15 @@ func TestInprocessDepNumberSkipsNonInprocManagerHandlerDep(t *testing.T) {
 			},
 		},
 	}
-	require.NoError(t, independent.topologyHandler.AddService(remoteAI))
+	_, err = independent.topologyHandler.AddService(remoteAI)
+	require.NoError(t, err)
 	require.False(t, remoteAI.IsInproc())
 
 	require.NoError(t, independent.SetHandlerDeps(topologyConfig.DepService{
 		Name:       ServiceManagerCategory,
 		Extensions: []string{aiExtensionServiceLink()},
 	}))
-	require.NoError(t, independent.addHardcodedHandlerDepsToTopology(independent.topology()))
+	require.NoError(t, independent.addHandlerDeps(independent.topology()))
 
 	inprocServices, err := independent.topologyHandler.InprocessDepNumber("custom-service")
 	require.NoError(t, err)

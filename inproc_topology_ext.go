@@ -65,8 +65,8 @@ func NewInprocExtension() (*InprocTopologyService, error) {
 		return nil, err
 	}
 
-	if err := extension.SetEndpoint(DefaultInprocTopologyManagerEndpoint, ServiceManagerCategory); err != nil {
-		return nil, fmt.Errorf("SetEndpoint: %w", err)
+	if err := extension.SetManagerEndpoint(DefaultInprocTopologyManagerEndpoint); err != nil {
+		return nil, fmt.Errorf("SetManagerEndpoint: %w", err)
 	}
 
 	inprocTopology := &InprocTopologyService{

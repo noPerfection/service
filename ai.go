@@ -107,8 +107,8 @@ func NewAiService() (*AiService, error) {
 		return nil, err
 	}
 
-	if err := extension.SetEndpoint(DefaultAiManagerEndpoint, ServiceManagerCategory); err != nil {
-		return nil, fmt.Errorf("SetEndpoint: %w", err)
+	if err := extension.SetManagerEndpoint(DefaultAiManagerEndpoint); err != nil {
+		return nil, fmt.Errorf("SetManagerEndpoint: %w", err)
 	}
 
 	ai := &AiService{Extension: extension}
@@ -192,7 +192,7 @@ func (ai *AiService) Start() error {
 	if err == nil {
 		return nil
 	}
-	if err := ai.topology().AddService(defaultAiExtensionServiceConfig()); err != nil {
+	if _, err := ai.topology().AddService(defaultAiExtensionServiceConfig()); err != nil {
 		return fmt.Errorf("topology().AddService(%q): %w", AiServiceName, err)
 	}
 

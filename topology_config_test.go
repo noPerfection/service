@@ -10,7 +10,7 @@ import (
 )
 
 func TestSetHandlerConfigStoresByDefaultServiceAndCategory(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	handler := topologyConfig.IndependentHandler{
 		Type:     topologyConfig.ReplierType,
 		Category: "main",
@@ -24,7 +24,7 @@ func TestSetHandlerConfigStoresByDefaultServiceAndCategory(t *testing.T) {
 }
 
 func TestSetHandlerConfigStoresByExplicitServiceAndCategory(t *testing.T) {
-	topologies := NewHardcodedTopologies("default-service")
+	topologies := NewTopologyConfig("default-service")
 	handler := topologyConfig.IndependentHandler{
 		Type:     topologyConfig.SyncReplierType,
 		Category: "api",
@@ -40,7 +40,7 @@ func TestSetHandlerConfigStoresByExplicitServiceAndCategory(t *testing.T) {
 }
 
 func TestSetHandlerConfigReplacesExistingCategory(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	first := topologyConfig.IndependentHandler{
 		Type:     topologyConfig.ReplierType,
 		Category: "main",
@@ -60,7 +60,7 @@ func TestSetHandlerConfigReplacesExistingCategory(t *testing.T) {
 }
 
 func TestSetServiceConfigStoresByServiceName(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	serviceConfig := topologyConfig.Service{
 		Type:      topologyConfig.IndependentType,
 		Name:      "other-service",
@@ -76,7 +76,7 @@ func TestSetServiceConfigStoresByServiceName(t *testing.T) {
 // mushroomURL argument, so both configs were stored under the host name (hello-world).
 // Only the last proxy remains in the hardcoded map.
 func TestSetServiceConfigWithoutURLKeepsOnlyLastProxy(t *testing.T) {
-	topologies := NewHardcodedTopologies("hello-world")
+	topologies := NewTopologyConfig("hello-world")
 	proxy1 := topologyConfig.Service{Name: "default-name-proxy", Type: topologyConfig.ProxyType}
 	proxy2 := topologyConfig.Service{Name: "upper-case-names", Type: topologyConfig.ProxyType}
 
@@ -92,7 +92,7 @@ func TestSetServiceConfigWithoutURLKeepsOnlyLastProxy(t *testing.T) {
 }
 
 func TestSetServiceParamsStoresByDefaultService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 
 	require.NoError(t, topologies.SetServiceParams(datatype.New().Set("api-key", "secret")))
 
@@ -100,7 +100,7 @@ func TestSetServiceParamsStoresByDefaultService(t *testing.T) {
 }
 
 func TestSetServiceParamsStoresByExplicitService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 
 	require.NoError(t, topologies.SetServiceParams(datatype.New().Set("model", "haiku"), "other-service"))
 
@@ -108,7 +108,7 @@ func TestSetServiceParamsStoresByExplicitService(t *testing.T) {
 }
 
 func TestSetServiceParamsMergesExistingKeys(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 
 	require.NoError(t, topologies.SetServiceParams(datatype.New().Set("api-key", "first")))
 	require.NoError(t, topologies.SetServiceParams(datatype.New().Set("model", "haiku")))
@@ -119,7 +119,7 @@ func TestSetServiceParamsMergesExistingKeys(t *testing.T) {
 }
 
 func TestSetCommandDepsStoresByDefaultHandlerAndService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	dep := topologyConfig.DepService{Name: "account"}
 
 	require.NoError(t, topologies.SetCommandDeps(dep))
@@ -128,7 +128,7 @@ func TestSetCommandDepsStoresByDefaultHandlerAndService(t *testing.T) {
 }
 
 func TestSetCommandDepsStoresByExplicitHandlerAndService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	dep := topologyConfig.DepService{Name: "account"}
 
 	require.NoError(t, topologies.SetCommandDeps(dep, "api", "other-service"))
@@ -137,7 +137,7 @@ func TestSetCommandDepsStoresByExplicitHandlerAndService(t *testing.T) {
 }
 
 func TestSetCommandDepsReplacesExistingDepByName(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	first := topologyConfig.DepService{Name: "account"}
 	second := topologyConfig.DepService{
 		Name: "account",
@@ -152,37 +152,37 @@ func TestSetCommandDepsReplacesExistingDepByName(t *testing.T) {
 	require.Equal(t, []topologyConfig.DepService{second}, topologies.commandDeps["custom-service"]["main"])
 }
 
-func TestSetEndpointStoresByDefaultHandlerAndService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
-	endpoint := message.NewEndpoint(testEndpointID(t, "main"), 0)
-
-	require.NoError(t, topologies.SetEndpoint(endpoint))
-
-	require.Equal(t, endpoint, topologies.endpoints["custom-service"]["main"])
-}
-
-func TestSetEndpointStoresByExplicitHandlerAndService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+func TestSetManagerEndpointStoresByDefaultService(t *testing.T) {
+	topologies := NewTopologyConfig("custom-service")
 	endpoint := message.NewEndpoint(testEndpointID(t, "manager"), 0)
 
-	require.NoError(t, topologies.SetEndpoint(endpoint, topologyConfig.ServiceManagerCategory, "other-service"))
+	require.NoError(t, topologies.SetManagerEndpoint(endpoint))
 
-	require.Equal(t, endpoint, topologies.endpoints["other-service"][topologyConfig.ServiceManagerCategory])
+	require.Equal(t, endpoint, topologies.endpoints["custom-service"])
 }
 
-func TestSetEndpointReplacesExistingCategory(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+func TestSetManagerEndpointStoresByExplicitService(t *testing.T) {
+	topologies := NewTopologyConfig("custom-service")
+	endpoint := message.NewEndpoint(testEndpointID(t, "manager"), 0)
+
+	require.NoError(t, topologies.SetManagerEndpoint(endpoint, "other-service"))
+
+	require.Equal(t, endpoint, topologies.endpoints["other-service"])
+}
+
+func TestSetManagerEndpointReplacesExisting(t *testing.T) {
+	topologies := NewTopologyConfig("custom-service")
 	first := message.NewEndpoint(testEndpointID(t, "first"), 0)
 	second := message.NewEndpoint(testEndpointID(t, "second"), 0)
 
-	require.NoError(t, topologies.SetEndpoint(first))
-	require.NoError(t, topologies.SetEndpoint(second))
+	require.NoError(t, topologies.SetManagerEndpoint(first))
+	require.NoError(t, topologies.SetManagerEndpoint(second))
 
-	require.Equal(t, second, topologies.endpoints["custom-service"]["main"])
+	require.Equal(t, second, topologies.endpoints["custom-service"])
 }
 
 func TestSetHandlerDepsStoresByDefaultService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	dep := topologyConfig.DepService{Name: "account"}
 
 	require.NoError(t, topologies.SetHandlerDeps(dep))
@@ -191,7 +191,7 @@ func TestSetHandlerDepsStoresByDefaultService(t *testing.T) {
 }
 
 func TestSetHandlerDepsStoresByExplicitService(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	dep := topologyConfig.DepService{Name: "account"}
 
 	require.NoError(t, topologies.SetHandlerDeps(dep, "other-service"))
@@ -200,7 +200,7 @@ func TestSetHandlerDepsStoresByExplicitService(t *testing.T) {
 }
 
 func TestSetHandlerDepsReplacesExistingDepByName(t *testing.T) {
-	topologies := NewHardcodedTopologies("custom-service")
+	topologies := NewTopologyConfig("custom-service")
 	first := topologyConfig.DepService{Name: "account"}
 	second := topologyConfig.DepService{
 		Name:       "account",
@@ -218,11 +218,11 @@ func TestNewEmbedsHardcodedTopologies(t *testing.T) {
 	require.NoError(t, err)
 	requireTopologyFilepath(t, independent, testConfigPath(t))
 	require.NoError(t, err)
-	require.NotNil(t, independent.WithHardcodedTopology)
-	require.Equal(t, "custom-service", independent.WithHardcodedTopology.mushroomURL)
+	require.NotNil(t, independent.TopologyConfig)
+	require.Equal(t, "custom-service", independent.TopologyConfig.serviceURL)
 }
 
-func requireHardcodedServiceHandlers(t *testing.T, topologies *WithHardcodedTopology, serviceName string) []topologyConfig.Handler {
+func requireHardcodedServiceHandlers(t *testing.T, topologies *TopologyConfig, serviceName string) []topologyConfig.Handler {
 	t.Helper()
 
 	serviceHandlers, exists := topologies.handlerConfigs[serviceName]

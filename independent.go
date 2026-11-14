@@ -30,7 +30,7 @@ var DefaultServiceManagerEndpoint = message.NewEndpoint(config.ServiceManagerCat
 // Independent keeps all necessary parameters of the independent service.
 type Independent struct {
 	*handlers.Setup
-	*WithHardcodedTopology
+	*TopologyConfig
 	*TopologyConnection
 	rawMushroomURL                 string
 	mushroomURL                    mushroom.TopologyURL
@@ -107,7 +107,7 @@ func New(params ...any) (*Independent, error) {
 
 	independent := &Independent{
 		Setup:                          handlers.NewSetup(),
-		WithHardcodedTopology:          NewHardcodedTopologies(mushroomURL),
+		TopologyConfig:                 NewTopologyConfig(mushroomURL),
 		TopologyConnection:             newTopologyConnection(),
 		rawMushroomURL:                 mushroomURL,
 		mushroomURL:                    mushroom.TopologyURL{},
@@ -179,7 +179,7 @@ func (independent *Independent) addDefaultServiceToTopology() error {
 	}
 	serviceConfig.ModuleUrl = moduleURL
 
-	if err := tp.AddService(serviceConfig); err != nil {
+	if _, err := tp.AddService(serviceConfig); err != nil {
 		return fmt.Errorf("topology.AddService('%s'): %w", independent.dereference(), err)
 	}
 
@@ -305,6 +305,9 @@ func (independent *Independent) Start() error {
 	var needToStart []config.Service
 	var topologySnapshot string = ""
 	var serviceLink string
+	var addedServices map[string]struct{}
+	var addedHandlers map[string]struct{}
+	var handlerURL mushroom.TopologyURL
 	var tp topology.TopologyInterface
 	var npacAnyContextPushed bool
 	var handlersStarted bool
@@ -340,44 +343,50 @@ func (independent *Independent) Start() error {
 		err = fmt.Errorf("topology.Snapshot: %w", err)
 		goto errOccurred
 	}
-	if err = independent.WithHardcodedTopology.addHardcodedServicesToTopology(independent.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedServicesToTopology: %w", err)
+	addedServices, err = independent.TopologyConfig.addServiceConfigs(independent.topology())
+	if err != nil {
+		err = fmt.Errorf("addServiceConfigs: %w", err)
 		goto errOccurred
 	}
-	if err = independent.addDefaultServiceToTopology(); err != nil {
-		err = fmt.Errorf("addDefaultServiceToTopology: %w", err)
+	if _, ok := addedServices[serviceLink]; !ok {
+		if err = independent.addDefaultServiceToTopology(); err != nil {
+			err = fmt.Errorf("addDefaultServiceToTopology: %w", err)
+			goto errOccurred
+		}
+	}
+	addedHandlers, err = independent.TopologyConfig.addHandlerConfigs(independent.topology())
+	if err != nil {
+		err = fmt.Errorf("addHandlerConfigs: %w", err)
 		goto errOccurred
 	}
-	if err = independent.WithHardcodedTopology.addHardcodedHandlersToTopology(independent.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedHandlersToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = independent.addDefaultHandlerToTopology(); err != nil {
-		err = fmt.Errorf("addDefaultHandlerToTopology: %w", err)
-		goto errOccurred
-	}
-
-	if err = independent.addHardcodedHandlerDepsToTopology(independent.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedHandlerDepsToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = independent.WithHardcodedTopology.addHardcodedServiceParamsToTopology(independent.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedServiceParamsToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = independent.WithHardcodedTopology.addHardcodedEndpointsToTopology(independent.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedEndpointsToTopology: %w", err)
-		goto errOccurred
+	handlerURL, _ = mushroom.As(serviceLink, handlers.DefaultHandlerCategory)
+	if _, ok := addedHandlers[handlerURL.String()]; !ok {
+		if err = independent.addDefaultHandlerToTopology(); err != nil {
+			err = fmt.Errorf("addDefaultHandlerToTopology: %w", err)
+			goto errOccurred
+		}
 	}
 
+	if err = independent.TopologyConfig.addHandlerDeps(independent.topology()); err != nil {
+		err = fmt.Errorf("addHandlerDeps: %w", err)
+		goto errOccurred
+	}
+	if err = independent.TopologyConfig.addServiceParams(independent.topology()); err != nil {
+		err = fmt.Errorf("addServiceParams: %w", err)
+		goto errOccurred
+	}
+	if err = independent.TopologyConfig.addManagerEndpoint(independent.topology()); err != nil {
+		err = fmt.Errorf("addManagerEndpoint: %w", err)
+		goto errOccurred
+	}
 	// We call it after hardcoded stuff, just in case if user passed hardcoded manager data.
 	if err = independent.ensureServiceManager(); err != nil {
 		err = fmt.Errorf("ensureServiceManager: %w", err)
 		goto errOccurred
 	}
 
-	if err = independent.WithHardcodedTopology.addHardcodedCommandDepsToTopology(independent.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedCommandDepsToTopology: %w", err)
+	if err = independent.TopologyConfig.addCommandDeps(independent.topology()); err != nil {
+		err = fmt.Errorf("addCommandDeps: %w", err)
 		goto errOccurred
 	}
 

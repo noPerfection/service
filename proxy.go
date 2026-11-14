@@ -19,7 +19,7 @@ import (
 // Proxy keeps the minimal proxy service state.
 type Proxy struct {
 	*handlers.ProxySetup
-	*WithHardcodedTopology
+	*TopologyConfig
 	*TopologyConnection
 	name                           string
 	mushroomURL                    mushroom.TopologyURL
@@ -68,7 +68,7 @@ func NewProxy(name string) (*Proxy, error) {
 
 	proxy := Proxy{
 		ProxySetup:                     setup,
-		WithHardcodedTopology:          NewHardcodedTopologies(name),
+		TopologyConfig:                 NewTopologyConfig(name),
 		TopologyConnection:             newTopologyConnection(),
 		name:                           name,
 		pendingHandshakeInterval:       -1,
@@ -141,7 +141,7 @@ func (proxy *Proxy) addDefaultServiceToTopology() error {
 		serviceConfig.ModuleUrl = moduleURL
 	}
 
-	if err := tp.AddService(serviceConfig); err != nil {
+	if _, err := tp.AddService(serviceConfig); err != nil {
 		return fmt.Errorf("topology.AddService('%s'): %w", proxy.name, err)
 	}
 
@@ -204,6 +204,7 @@ func (proxy *Proxy) Start() error {
 	var needToStart []config.Service
 	var topologySnapshot string
 	var serviceLink string
+	var addedServices map[string]struct{}
 	var tp topology.TopologyInterface
 	var npacAnyContextPushed bool
 
@@ -225,34 +226,6 @@ func (proxy *Proxy) Start() error {
 		err = fmt.Errorf("topology.Snapshot: %w", err)
 		goto errOccurred
 	}
-	if err = proxy.WithHardcodedTopology.addHardcodedServicesToTopology(proxy.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedServicesToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = proxy.addDefaultServiceToTopology(); err != nil {
-		err = fmt.Errorf("addDefaultServiceToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = proxy.WithHardcodedTopology.addHardcodedHandlersToTopology(proxy.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedHandlersToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = proxy.WithHardcodedTopology.addHardcodedHandlerDepsToTopology(proxy.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedHandlerDepsToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = proxy.WithHardcodedTopology.addHardcodedEndpointsToTopology(proxy.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedEndpointsToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = proxy.WithHardcodedTopology.addHardcodedCommandDepsToTopology(proxy.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedCommandDepsToTopology: %w", err)
-		goto errOccurred
-	}
-	if err = proxy.WithHardcodedTopology.addHardcodedServiceParamsToTopology(proxy.topology()); err != nil {
-		err = fmt.Errorf("addHardcodedServiceParamsToTopology: %w", err)
-		goto errOccurred
-	}
 
 	serviceLink, err = proxy.topology().GetLink(proxy.name)
 	if err != nil {
@@ -262,6 +235,37 @@ func (proxy *Proxy) Start() error {
 	proxy.mushroomURL, err = mushroom.Parse(serviceLink)
 	if err != nil {
 		err = fmt.Errorf("mushroom.Parse('%s'): %w", serviceLink, err)
+		goto errOccurred
+	}
+	addedServices, err = proxy.TopologyConfig.addServiceConfigs(proxy.topology())
+	if err != nil {
+		err = fmt.Errorf("addServiceConfigs: %w", err)
+		goto errOccurred
+	}
+	if _, ok := addedServices[serviceLink]; !ok {
+		if err = proxy.addDefaultServiceToTopology(); err != nil {
+			err = fmt.Errorf("addDefaultServiceToTopology: %w", err)
+			goto errOccurred
+		}
+	}
+	if _, err = proxy.TopologyConfig.addHandlerConfigs(proxy.topology()); err != nil {
+		err = fmt.Errorf("addHandlerConfigs: %w", err)
+		goto errOccurred
+	}
+	if err = proxy.TopologyConfig.addHandlerDeps(proxy.topology()); err != nil {
+		err = fmt.Errorf("addHandlerDeps: %w", err)
+		goto errOccurred
+	}
+	if err = proxy.TopologyConfig.addCommandDeps(proxy.topology()); err != nil {
+		err = fmt.Errorf("addCommandDeps: %w", err)
+		goto errOccurred
+	}
+	if err = proxy.TopologyConfig.addServiceParams(proxy.topology()); err != nil {
+		err = fmt.Errorf("addServiceParams: %w", err)
+		goto errOccurred
+	}
+	if err = proxy.TopologyConfig.addManagerEndpoint(proxy.topology()); err != nil {
+		err = fmt.Errorf("addManagerEndpoint: %w", err)
 		goto errOccurred
 	}
 

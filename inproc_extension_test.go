@@ -16,7 +16,8 @@ func writeInprocExtensionTopology(t *testing.T, services ...Config) string {
 	handler, err := newTopologyHandler(path)
 	require.NoError(t, err)
 	for _, service := range services {
-		require.NoError(t, handler.AddService(service))
+		_, err = handler.AddService(service)
+		require.NoError(t, err)
 	}
 	return path
 }

@@ -87,7 +87,7 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 	}
 
 	if _, err := tp.Service(InprocTopologyServiceName); err != nil {
-		if err := tp.AddService(defaultInprocTopologyExtensionServiceConfig()); err != nil {
+		if _, err := tp.AddService(defaultInprocTopologyExtensionServiceConfig()); err != nil {
 			return needToStart, fmt.Errorf("topology.AddService(%q): %w", InprocTopologyServiceName, err)
 		}
 	}

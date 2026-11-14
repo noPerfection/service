@@ -47,7 +47,8 @@ func TestNewAiServiceReadsParametersFromTopology(t *testing.T) {
 	serviceConfig.Parameters = datatype.New().
 		Set(aiAPIKeyParameter, "test-key").
 		Set(aiModelParameter, "claude-test")
-	require.NoError(t, ai.topology().AddService(serviceConfig))
+	_, err = ai.topology().AddService(serviceConfig)
+	require.NoError(t, err)
 
 	serviceLink, err := ai.topology().GetLink(ai.rawMushroomURL)
 	require.NoError(t, err)

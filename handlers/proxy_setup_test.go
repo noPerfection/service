@@ -104,7 +104,8 @@ func addTestTopologyServices(t *testing.T, services ...topologyConfig.Service) {
 	require.NoError(t, err)
 	defer client.Close()
 	for _, service := range services {
-		require.NoError(t, client.AddService(service))
+		_, err = client.AddService(service)
+		require.NoError(t, err)
 	}
 }
 

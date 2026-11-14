@@ -189,12 +189,13 @@ func requireAddDefaultServiceToTopology(t *testing.T, independent *Independent, 
 	if _, err := tp.Service(independent.dereference()); err == nil {
 		return
 	}
-	require.NoError(t, tp.AddService(topologyConfig.Service{
+	_, err := tp.AddService(topologyConfig.Service{
 		Type:      topologyConfig.IndependentType,
 		Name:      independent.rawMushroomURL,
 		ModuleUrl: DefaultModuleUrl,
 		Handlers:  []topologyConfig.Handler{},
-	}))
+	})
+	require.NoError(t, err)
 }
 
 func TestNewDefaultParamsLintDefaultTopologyCreatesDefaultService(t *testing.T) {
@@ -202,7 +203,7 @@ func TestNewDefaultParamsLintDefaultTopologyCreatesDefaultService(t *testing.T) 
 	independent, err := New(nil)
 	require.NoError(t, err)
 	requireTopologyFilepath(t, independent, configPath)
-	require.Equal(t, DefaultName, independent.WithHardcodedTopology.mushroomURL)
+	require.Equal(t, DefaultName, independent.TopologyConfig.serviceURL)
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
 
@@ -375,7 +376,8 @@ func TestAddDefaultHandlerToTopologySkipsWhenHardcodedHandlersWereAdded(t *testi
 	require.NoError(t, independent.SetHandlerConfig(hardcodedMain))
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
-	require.NoError(t, independent.addHardcodedHandlersToTopology(independent.topology()))
+	_, err = independent.addHandlerConfigs(independent.topology())
+	require.NoError(t, err)
 	require.NoError(t, independent.addDefaultHandlerToTopology())
 
 	serviceConfig, err := independent.topologyHandler.Service("custom-service")
@@ -406,7 +408,9 @@ func TestAddHardcodedServicesToTopologyAddsProxyService(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, independent.SetServiceConfig(proxyConfig))
 
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+
+	require.NoError(t, err)
 	requireAddDefaultServiceToTopology(t, independent, configPath)
 
 	actual, err := independent.topologyHandler.Service("default-name-proxy")
@@ -433,7 +437,9 @@ func TestAddHardcodedServicesToTopologyAddsServiceBeforeDefault(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, independent.SetServiceConfig(serviceConfig))
 
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+
+	require.NoError(t, err)
 	requireAddDefaultServiceToTopology(t, independent, configPath)
 
 	actual, err := independent.topologyHandler.Service("custom-service")
@@ -459,8 +465,11 @@ func TestAddHardcodedServicesToTopologyAllowsHardcodedHandlersForOtherService(t 
 	require.NoError(t, independent.SetServiceConfig(serviceConfig))
 	require.NoError(t, independent.SetHandlerConfig(hardcodedHandler, "other-service"))
 
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
-	require.NoError(t, independent.addHardcodedHandlersToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+
+	require.NoError(t, err)
+	_, err = independent.addHandlerConfigs(independent.topology())
+	require.NoError(t, err)
 
 	actual, err := independent.topologyHandler.Service("other-service")
 	require.NoError(t, err)
@@ -481,103 +490,12 @@ func TestAddHardcodedCommandDepsToTopologyAddsDepsToDefaultHandler(t *testing.T)
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
 	require.NoError(t, independent.addDefaultHandlerToTopology())
-	require.NoError(t, independent.addHardcodedCommandDepsToTopology(independent.topology()))
+	require.NoError(t, independent.addCommandDeps(independent.topology()))
 
 	serviceConfig, err := independent.topologyHandler.Service("custom-service")
 	require.NoError(t, err)
 	mainHandler := requireServiceHandler(t, serviceConfig, handlers.DefaultHandlerCategory)
 	require.Equal(t, []topologyConfig.DepService{dep}, mainHandler.CommandDeps)
-}
-
-func TestAddHardcodedEndpointsToTopologyUpdatesDefaultHandlerEndpoint(t *testing.T) {
-	configPath := testConfigPath(t)
-	endpoint := message.NewEndpoint(testEndpointID(t, "main"), 0)
-	existingService := topologyConfig.Service{
-		Type:      topologyConfig.IndependentType,
-		Name:      "custom-service",
-		ModuleUrl: DefaultModuleUrl,
-		Handlers: testHandlers(topologyConfig.IndependentHandler{
-			Type:     topologyConfig.ReplierType,
-			Category: handlers.DefaultHandlerCategory,
-			Endpoint: handlers.DefaultHandlerEndpoint,
-		}),
-	}
-	appConfig, err := topologyConfig.Load(configPath)
-	require.NoError(t, err)
-	require.NoError(t, appConfig.AddService(existingService, rootServicesParent))
-	require.NoError(t, appConfig.Save())
-
-	independent, err := New("custom-service")
-	require.NoError(t, err)
-	requireTopologyFilepath(t, independent, configPath)
-	require.NoError(t, err)
-	require.NoError(t, independent.SetEndpoint(endpoint))
-	require.NoError(t, independent.addHardcodedEndpointsToTopology(independent.topology()))
-
-	serviceConfig, err := independent.topologyHandler.Service("custom-service")
-	require.NoError(t, err)
-	mainHandler := requireServiceHandler(t, serviceConfig, handlers.DefaultHandlerCategory)
-	require.Equal(t, endpoint, mainHandler.Endpoint)
-}
-
-func TestAddHardcodedEndpointsToTopologyUpdatesExplicitHandlerAndService(t *testing.T) {
-	handler := topologyConfig.IndependentHandler{
-		Type:     topologyConfig.ReplierType,
-		Category: topologyConfig.ServiceManagerCategory,
-		Endpoint: message.NewEndpoint(testEndpointID(t, "old-manager"), 0),
-	}
-	endpoint := message.NewEndpoint(testEndpointID(t, "manager"), 0)
-	serviceConfig := topologyConfig.Service{
-		Type:      topologyConfig.IndependentType,
-		Name:      "other-service",
-		ModuleUrl: DefaultModuleUrl,
-		Handlers:  testHandlers(handler),
-	}
-	independent, err := New("custom-service")
-	require.NoError(t, err)
-	requireTopologyFilepath(t, independent, testConfigPath(t))
-	require.NoError(t, err)
-	require.NoError(t, independent.SetServiceConfig(serviceConfig))
-	require.NoError(t, independent.SetEndpoint(endpoint, topologyConfig.ServiceManagerCategory, "other-service"))
-
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
-	require.NoError(t, independent.addHardcodedEndpointsToTopology(independent.topology()))
-
-	actual, err := independent.topologyHandler.Service("other-service")
-	require.NoError(t, err)
-	managerHandler := requireServiceHandler(t, actual, topologyConfig.ServiceManagerCategory)
-	require.Equal(t, endpoint, managerHandler.Endpoint)
-}
-
-func TestAddHardcodedEndpointsToTopologyCreatesDefaultManagerHandler(t *testing.T) {
-	configPath := testConfigPath(t)
-	endpoint := message.NewEndpoint(testEndpointID(t, "manager"), 4100)
-	existingService := topologyConfig.Service{
-		Type:      topologyConfig.IndependentType,
-		Name:      "custom-service",
-		ModuleUrl: DefaultModuleUrl,
-		Handlers: testHandlers(topologyConfig.IndependentHandler{
-			Type:     topologyConfig.ReplierType,
-			Category: handlers.DefaultHandlerCategory,
-			Endpoint: handlers.DefaultHandlerEndpoint,
-		}),
-	}
-	appConfig, err := topologyConfig.Load(configPath)
-	require.NoError(t, err)
-	require.NoError(t, appConfig.AddService(existingService, rootServicesParent))
-	require.NoError(t, appConfig.Save())
-
-	independent, err := New("custom-service")
-	require.NoError(t, err)
-	requireTopologyFilepath(t, independent, configPath)
-	require.NoError(t, independent.SetEndpoint(endpoint, topologyConfig.ServiceManagerCategory))
-	require.NoError(t, independent.addHardcodedEndpointsToTopology(independent.topology()))
-
-	serviceConfig, err := independent.topologyHandler.Service("custom-service")
-	require.NoError(t, err)
-	managerHandler := requireServiceHandler(t, serviceConfig, topologyConfig.ServiceManagerCategory)
-	require.Equal(t, endpoint, managerHandler.Endpoint)
-	require.Equal(t, topologyConfig.SyncReplierType, managerHandler.Type)
 }
 
 func TestAddHardcodedCommandDepsToTopologyAddsDepsToExplicitHandlerAndService(t *testing.T) {
@@ -603,8 +521,10 @@ func TestAddHardcodedCommandDepsToTopologyAddsDepsToExplicitHandlerAndService(t 
 	require.NoError(t, independent.SetServiceConfig(serviceConfig))
 	require.NoError(t, independent.SetCommandDeps(dep, "api", "other-service"))
 
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
-	require.NoError(t, independent.addHardcodedCommandDepsToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+
+	require.NoError(t, err)
+	require.NoError(t, independent.addCommandDeps(independent.topology()))
 
 	actual, err := independent.topologyHandler.Service("other-service")
 	require.NoError(t, err)
@@ -623,7 +543,7 @@ func TestAddHardcodedCommandDepsToTopologyRejectsMissingHandler(t *testing.T) {
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
 
-	err = independent.addHardcodedCommandDepsToTopology(independent.topology())
+	err = independent.addCommandDeps(independent.topology())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `HandlerByCategory("missing-handler")`)
 }
@@ -1136,7 +1056,7 @@ func TestAddHardcodedHandlerDepsToTopologyAddsDepsToDefaultService(t *testing.T)
 	require.NoError(t, independent.SetHandlerDeps(dep))
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
-	require.NoError(t, independent.addHardcodedHandlerDepsToTopology(independent.topology()))
+	require.NoError(t, independent.addHandlerDeps(independent.topology()))
 
 	serviceConfig, err := independent.topologyHandler.Service("custom-service")
 	require.NoError(t, err)
@@ -1155,8 +1075,10 @@ func TestAddHardcodedServiceParamsToTopologyMergesParams(t *testing.T) {
 	}))
 	require.NoError(t, independent.SetServiceParams(datatype.New().Set("mode", "tutorial")))
 
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
-	require.NoError(t, independent.addHardcodedServiceParamsToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+
+	require.NoError(t, err)
+	require.NoError(t, independent.addServiceParams(independent.topology()))
 
 	serviceConfig, err := independent.topologyHandler.Service("custom-service")
 	require.NoError(t, err)
@@ -1180,8 +1102,10 @@ func TestAddHardcodedHandlerDepsToTopologyAddsDepsToExplicitService(t *testing.T
 	require.NoError(t, independent.SetServiceConfig(serviceConfig))
 	require.NoError(t, independent.SetHandlerDeps(dep, "other-service"))
 
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
-	require.NoError(t, independent.addHardcodedHandlerDepsToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+
+	require.NoError(t, err)
+	require.NoError(t, independent.addHandlerDeps(independent.topology()))
 
 	actual, err := independent.topologyHandler.Service("other-service")
 	require.NoError(t, err)
@@ -1199,7 +1123,7 @@ func TestAddHardcodedHandlerDepsToTopologyRejectsMissingService(t *testing.T) {
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
 
-	err = independent.addHardcodedHandlerDepsToTopology(independent.topology())
+	err = independent.addHandlerDeps(independent.topology())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `topology.Service("missing-service")`)
 }
@@ -1218,7 +1142,8 @@ func TestAddHardcodedHandlersToTopologyAddsHandlersToDefaultService(t *testing.T
 	require.NoError(t, independent.SetHandlerConfig(hardcodedMain))
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
-	require.NoError(t, independent.addHardcodedHandlersToTopology(independent.topology()))
+	_, err = independent.addHandlerConfigs(independent.topology())
+	require.NoError(t, err)
 	require.NoError(t, independent.addDefaultHandlerToTopology())
 
 	serviceConfig, err := independent.topologyHandler.Service("custom-service")
@@ -1255,7 +1180,8 @@ func TestAddHardcodedHandlersToTopologyOverwritesExistingCategory(t *testing.T) 
 	require.NoError(t, err)
 	require.NoError(t, independent.SetHandlerConfig(hardcodedMain))
 
-	require.NoError(t, independent.addHardcodedHandlersToTopology(independent.topology()))
+	_, err = independent.addHandlerConfigs(independent.topology())
+	require.NoError(t, err)
 
 	serviceConfig, err := independent.topologyHandler.Service("custom-service")
 	require.NoError(t, err)
@@ -1276,7 +1202,7 @@ func TestAddHardcodedHandlersToTopologyRejectsMissingService(t *testing.T) {
 
 	requireAddDefaultServiceToTopology(t, independent, configPath)
 
-	err = independent.addHardcodedHandlersToTopology(independent.topology())
+	_, err = independent.addHandlerConfigs(independent.topology())
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `topology.Service("missing-service")`)
 }
@@ -1456,7 +1382,8 @@ func Test004ServiceStartKeepsProxyPublicKeys(t *testing.T) {
 	require.NoError(t, independent.SetServiceConfig(upper))
 
 	require.NoError(t, independent.setupTopologyConnection())
-	require.NoError(t, independent.addHardcodedServicesToTopology(independent.topology()))
+	_, err = independent.addServiceConfigs(independent.topology())
+	require.NoError(t, err)
 
 	reloaded, err := topologyConfig.Load(configPath)
 	require.NoError(t, err)
@@ -1477,7 +1404,7 @@ func Test004ServiceStartKeepsProxyPublicKeys(t *testing.T) {
 			upperMode, _ = svc.Parameters.StringValue("mode")
 		}
 	}
-	require.Equal(t, "default-name-proxy-manager-key", defaultPK, "default-name-proxy public-key must survive hello-world addHardcodedServicesToTopology")
+	require.Equal(t, "default-name-proxy-manager-key", defaultPK, "default-name-proxy public-key must survive hello-world addServiceConfigs")
 	require.Equal(t, "upper-case-names-manager-key", upperPK, "upper-case-names public-key must survive a SetServiceConfig that does not set it")
 	require.Equal(t, "tutorial", upperMode)
 }
