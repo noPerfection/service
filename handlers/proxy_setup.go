@@ -905,6 +905,9 @@ func (setup *ProxySetup) startProxyHandler(proxified *ProxifiedHandler, controlT
 	if proxified.running {
 		return fmt.Errorf("proxified handler is already running")
 	}
+	if len(proxified.routes) == 0 && len(setup.routes) == 0 {
+		return fmt.Errorf("handler(category: '%s'): no routes detected. Please call service.Route() before starting.", proxified.proxyConfig.Category)
+	}
 	if controlTimeout <= 0 {
 		controlTimeout = time.Second
 	}

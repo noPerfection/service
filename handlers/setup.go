@@ -145,6 +145,11 @@ func (setup *Setup) Start(mushroomURL mushroom.TopologyURL) error {
 			}
 		}
 
+		if len(handler.Commands()) == 0 {
+			err = fmt.Errorf("handler(category: '%s'): no routes detected. Please call service.Route() before starting.", category)
+			goto exitStartHandler
+		}
+
 		handler.SetMushroomURL(mushroomURL.New(category).String())
 
 		if err = handler.Start(); err != nil {
