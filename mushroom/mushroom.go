@@ -264,12 +264,12 @@ func IsAllowedClientPublicKey(depService *config.Service, clientKey string, cate
 	return false
 }
 
-// IsAllowedPublicKeyMatch reports whether the manager allow entry is missing or stale.
+// IsAllowedPublicKeyMismatch reports whether the manager allow entry is missing or stale.
 // Returns false when the stored value already matches.
 //
 // Looks for the 'allowed' parameter of depService for the categories. If not given uses config.ServiceManagerCategory.
 // As a key uses managerLink, as a value uses the dereference of value.
-func IsAllowedPublicKeyMatch(depService *config.Service, managerLink, value TopologyURL, categories ...string) bool {
+func IsAllowedPublicKeyMismatch(depService *config.Service, managerLink, value TopologyURL, categories ...string) bool {
 	entryMap := AllowedKeyValues(depService, categories...)
 	if entryMap == nil {
 		return true

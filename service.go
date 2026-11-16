@@ -174,7 +174,7 @@ func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.Topo
 		if err != nil {
 			return fmt.Errorf("topology.Service('%s'): %w", svcURL, err)
 		}
-		if !mushroom.IsAllowedPublicKeyMatch(&depService, managerLink, serviceURL.ResourcePublicKey()) {
+		if !mushroom.IsAllowedPublicKeyMismatch(&depService, managerLink, serviceURL.ResourcePublicKey()) {
 			continue
 		}
 		mushroom.AddAllowedPublicKey(&depService, managerLink, serviceURL.ResourcePublicKey())
