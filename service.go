@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -179,7 +180,45 @@ func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.Topo
 		}
 		mushroom.AddAllowedPublicKey(&depService, managerLink, serviceURL.ResourcePublicKey())
 		if err := tp.SetService(depService); err != nil {
-			return fmt.Errorf("topology.SetService('%s'): %w", depService.Name, err)
+			return nil, fmt.Errorf("topology.SetService('%s'): %w", depService.Name, err)
+		}
+	}
+
+	return notAddedLinks, nil
+}
+
+// validateServiceDeps checks handler dependencies and command dependencies
+// against the routes registered on the running service.
+// A handler dep's name is a handler category and this handler must exist. A command dep's name is a route command.
+func validateServiceDeps(svc Service, topologyConnection *TopologyConnection, serviceURL mushroom.TopologyURL) error {
+	if svc == nil {
+		return fmt.Errorf("service is nil")
+	}
+	serviceConfig, err := topologyConnection.topology().Service(serviceURL.AsDereference().String())
+	if err != nil {
+		return fmt.Errorf("topology.Service('%s'): %w", serviceURL.AsDereference().String(), err)
+	}
+
+	for i := range serviceConfig.HandlerDeps {
+		dep := &serviceConfig.HandlerDeps[i]
+		if _, err := serviceConfig.HandlerByCategory(dep.Name); err != nil {
+			return fmt.Errorf("handler dep %q: category handler dep addressing doesn't exist: %w", dep.Name, err)
+		}
+	}
+
+	for _, variant := range serviceConfig.Handlers {
+		handler, ok := handlerIndependentForDeps(variant)
+		if !ok || len(handler.CommandDeps) == 0 {
+			continue
+		}
+		commands, err := svc.getRoutes(&serviceConfig, &config.DepService{Name: handler.Category})
+		if err != nil {
+			return fmt.Errorf("handler %q commands: %w", handler.Category, err)
+		}
+		for _, dep := range handler.CommandDeps {
+			if !containsString(commands, dep.Name) {
+				return fmt.Errorf("handler %q command dep %q does not refer to a route", handler.Category, dep.Name)
+			}
 		}
 	}
 

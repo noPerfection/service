@@ -443,8 +443,12 @@ func (independent *Independent) Start() error {
 		}
 	}()
 
-	if err = syncCommandOutbounds(independent.TopologyConnection, independent.mushroomURL); err != nil {
-		err = fmt.Errorf("syncCommandOutbounds: %w", err)
+	if err = validateServiceDeps(independent, independent.TopologyConnection, independent.mushroomURL); err != nil {
+		err = fmt.Errorf("validateServiceDeps: %w", err)
+		goto errOccurred
+	}
+	if err = syncCommandDepOutbounds(independent.TopologyConnection, independent.mushroomURL); err != nil {
+		err = fmt.Errorf("syncCommandDepOutbounds: %w", err)
 		goto errOccurred
 	}
 	if err = syncHandlerDepOutbounds(independent, independent.TopologyConnection, independent.mushroomURL); err != nil {

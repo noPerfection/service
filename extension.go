@@ -431,7 +431,11 @@ func (ext *Extension) Start() error {
 		}
 	}()
 
-	if err = syncCommandOutbounds(ext.TopologyConnection, ext.mushroomURL); err != nil {
+	if err = validateServiceDeps(ext, ext.TopologyConnection, ext.mushroomURL); err != nil {
+		err = fmt.Errorf("validateServiceDeps: %w", err)
+		goto errOccurred
+	}
+	if err = syncCommandDepOutbounds(ext.TopologyConnection, ext.mushroomURL); err != nil {
 		err = fmt.Errorf("syncCommandOutbounds: %w", err)
 		goto errOccurred
 	}

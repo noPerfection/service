@@ -320,7 +320,11 @@ func (proxy *Proxy) Start() error {
 		}
 	}()
 
-	if err = syncCommandOutbounds(proxy.TopologyConnection, proxy.mushroomURL); err != nil {
+	if err = validateServiceDeps(proxy, proxy.TopologyConnection, proxy.mushroomURL); err != nil {
+		err = fmt.Errorf("validateServiceDeps: %w", err)
+		goto errOccurred
+	}
+	if err = syncCommandDepOutbounds(proxy.TopologyConnection, proxy.mushroomURL); err != nil {
 		err = fmt.Errorf("syncCommandOutbounds: %w", err)
 		goto errOccurred
 	}
