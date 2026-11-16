@@ -362,7 +362,7 @@ func (proxy *Proxy) Start() error {
 		err = fmt.Errorf("startIpcServices(%s): %w", proxy.mushroomURL, err)
 		goto errOccurred
 	}
-	if err = registerOutbounds(proxy.TopologyConnection, proxy.mushroomURL); err != nil {
+	if err = npacRegisterOutbounds(proxy.TopologyConnection, proxy.mushroomURL); err != nil {
 		err = fmt.Errorf("registerOutbounds: %w", err)
 		goto errOccurred
 	}

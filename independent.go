@@ -485,7 +485,7 @@ func (independent *Independent) Start() error {
 		err = fmt.Errorf("startIpcServices(%s): %w", independent.mushroomURL, err)
 		goto errOccurred
 	}
-	if err = registerOutbounds(independent.TopologyConnection, independent.mushroomURL); err != nil {
+	if err = npacRegisterOutbounds(independent.TopologyConnection, independent.mushroomURL); err != nil {
 		err = fmt.Errorf("registerOutbounds: %w", err)
 		goto errOccurred
 	}

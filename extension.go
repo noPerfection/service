@@ -458,7 +458,7 @@ func (ext *Extension) Start() error {
 		err = fmt.Errorf("startIpcServices(%s): %w", ext.mushroomURL, err)
 		goto errOccurred
 	}
-	if err = registerOutbounds(ext.TopologyConnection, ext.mushroomURL); err != nil {
+	if err = npacRegisterOutbounds(ext.TopologyConnection, ext.mushroomURL); err != nil {
 		err = fmt.Errorf("registerOutbounds: %w", err)
 		goto errOccurred
 	}

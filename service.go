@@ -399,11 +399,11 @@ func ensureProxyHandlerForward(proxyConfig config.ProxyHandler, command string, 
 	return proxyConfig, true
 }
 
-// registerOutbounds registers every handler-dep, command-dep, and service-manager facade with npac
+// npacRegisterOutbounds registers every handler-dep, command-dep, and service-manager facade with npac
 // so nested handler calls can resolve outbound CURVE keys and control endpoints.
 //
 // Doesn't registers manager related outbounds
-func registerOutbounds(topologyConnection *TopologyConnection, serviceURL mushroom.TopologyURL) error {
+func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mushroom.TopologyURL) error {
 	serviceConfig, err := topologyConnection.topology().Service(serviceURL.AsDereference().String())
 	if err != nil {
 		return fmt.Errorf("topology.Service('%s'): %w", serviceURL.AsDereference().String(), err)
