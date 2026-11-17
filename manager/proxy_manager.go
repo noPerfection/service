@@ -811,7 +811,8 @@ func (m *ProxyManager) proxyHandlersRequest(command string) error {
 // Start the orchestra in the background.
 // If it failed to run, then return an error.
 // The url request is the main service to which this orchestra belongs too.
-func (m *ProxyManager) Start() error {
+// notAddedLinks are full topology links of dependencies that were not in the topology at allow time.
+func (m *ProxyManager) Start(notAddedLinks []string) error {
 	if err := m.ensureTopologyClient(); err != nil {
 		return fmt.Errorf("ensureTopologyClient: %w", err)
 	}

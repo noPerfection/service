@@ -22,6 +22,7 @@ const (
 	// STATUS_MANAGER_* is set between manager-to-manager connection in any topology:
 	// root-to-dependency, and for dependency-to-dependency managers.
 	STATUS_MANAGER_UNSET        = "manager-unset"        // initial status, set by root initially.
+	STATUS_MANAGER_UNDEFINED    = "manager-undefined"    // dependency service is not in the topology yet.
 	STATUS_MANAGER_NOT_FOUND    = "manager-not-found"    // set by dependency in status evaluation.
 	STATUS_MANAGER_SECURED      = "manager-secured"      // the connection between managers is established correctly. tldr; it works
 	STATUS_MANAGER_WAITING      = "manager-waiting"      // is set by dependency managers for dependency-to-dependency manager connection within root context. Its set in the status evaluation of dependency and indicates it waits for other dependency's handshake.
@@ -433,7 +434,6 @@ func (s *ServiceStatus) setServiceInbounds(routeKey string, inboundURL mushroom.
 }
 
 func (s *ServiceStatus) setServiceInboundCons(routeKey string, inboundURL mushroom.TopologyURL, topo *topology.Client) {
-	fmt.Printf("||| >> setServiceInboundCons: %s\n", routeKey)
 	if s.inboundCons == nil {
 		s.inboundCons = make(map[string]*InboundConnection)
 	}
@@ -558,11 +558,11 @@ func (c TopologyContexts) newContext(contextURL any, topo *topology.Client) (str
 }
 
 // newServiceStatus stores status under contextURL, keyed by its manager serviceURL.
-func (c TopologyContexts) newServiceStatus(contextURL any, status *ServiceStatus, topo *topology.Client) (*ServiceStatus, error) {
+func (c TopologyContexts) newServiceStatus(contextURL any, status *ServiceStatus, tp *topology.Client) (*ServiceStatus, error) {
 	if status == nil {
 		return nil, fmt.Errorf("service status is nil")
 	}
-	ctxKey, err := c.newContext(contextURL, topo)
+	ctxKey, err := c.newContext(contextURL, tp)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +570,7 @@ func (c TopologyContexts) newServiceStatus(contextURL any, status *ServiceStatus
 	if err != nil {
 		return nil, err
 	}
-	managerURL = canonicalTopologyURL(topo, managerURL)
+	managerURL = canonicalTopologyURL(tp, managerURL)
 	status.serviceURL = managerURL
 	depKey := managerURL.String()
 	if existing := c[ctxKey][depKey]; existing != nil {

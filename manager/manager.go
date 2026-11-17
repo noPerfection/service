@@ -42,7 +42,7 @@ const (
 	InboundPublicKeys = "inbound-public-keys"
 
 	// ManagerPublicKeyParam is the service Parameters key under which the manager's
-	// CURVE public key is stored by allowServiceManager.
+	// CURVE public key is stored by service.allowServiceManager.
 	ManagerPublicKeyParam = "public-key"
 )
 
@@ -609,7 +609,8 @@ func (m *Manager) setHandlerControls() error {
 }
 
 // Start registers manager routes and connects handler controls for this service.
-func (m *Manager) Start() error {
+// notAddedLinks are full topology links of dependencies that were not in the topology at allow time.
+func (m *Manager) Start(notAddedLinks []string) error {
 	if err := m.Interface.Route(IsServiceRunning, m.onIsServiceRunning); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, IsServiceRunning, err)
 	}

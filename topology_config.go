@@ -265,7 +265,7 @@ func (tc *TopologyConfig) addServiceConfigs(tp topology.TopologyInterface) (map[
 		if err == nil {
 			continue
 		}
-		if !errors.Is(err, topology.ServiceConfigNotFound) {
+		if !errors.Is(err, config.ErrServiceNotFound) {
 			return nil, fmt.Errorf("topology.Service(%q): %w", lookup, err)
 		}
 		link, err := tp.AddService(serviceConfig, parent...)
@@ -301,7 +301,10 @@ func (tc *TopologyConfig) addHandlerConfigs(tp topology.TopologyInterface) (map[
 			if errors.Is(err, message.ErrNotFound) {
 				if serviceConfig.Type == config.ProxyType {
 					if proxyHandler, ok := handler.AsProxyHandler(); ok {
-						handler = normalizeProxyHandlerOutbounds(proxyHandler)
+						if proxyHandler.Outbounds == nil {
+							proxyHandler.Outbounds = []string{}
+						}
+						handler = proxyHandler
 					}
 				}
 				updated = true

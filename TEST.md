@@ -8,7 +8,7 @@ Run the module tests from this repository root:
 go test ./...
 ```
 
-### Proxy tests
+### Proxy plug-and-play
 
 | File | Focus |
 | ---- | ----- |
@@ -74,4 +74,22 @@ Subtests:
 
 ```bash
 go test -count=1 -run TestPnPProxyUnit3 -v .
+```
+
+### Topology plug-and-play
+
+Topology PnP checks that the topology lets services connect and disconnect while they are running. Each unit adds one more service or link. A service is only reachable after its record is in the topology and it has started. Removing it, or never adding it, drops the link.
+
+| File | Focus |
+| ---- | ----- |
+| [`topology_pnp_unit1_test.go`](./topology_pnp_unit1_test.go) | Topology PnP **unit 1**: one independent service, one command dep, target not added. |
+
+#### `TestPnPTopologyUnit1`
+
+One **Independent** service. Its main handler declares a **command dep** on `hello-world` that names a proxy. That proxy is not added to the topology.
+
+`allowServiceManager` skips the missing proxy and returns its full topology link. The manager prints how many dependencies are missing. Protocol-order checks and npac registration skip that proxy, so `Start()` succeeds. The missing proxy stays unresolved until it is added and the handshake revives it. Nothing else is in the topology yet.
+
+```bash
+go test -count=1 -run TestPnPTopologyUnit1 -v .
 ```

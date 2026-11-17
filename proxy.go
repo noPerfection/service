@@ -207,6 +207,8 @@ func (proxy *Proxy) Start() error {
 	var addedServices map[string]struct{}
 	var tp topology.TopologyInterface
 	var npacAnyContextPushed bool
+	var notAddedLinks []string
+	var missingLinks []string
 
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
@@ -280,7 +282,8 @@ func (proxy *Proxy) Start() error {
 		goto errOccurred
 	}
 
-	if err = allowServiceManager(proxy.topology(), proxy.mushroomURL, proxy.manager.PublicKey()); err != nil {
+	notAddedLinks, err = allowServiceManager(proxy.topology(), proxy.mushroomURL, proxy.manager.PublicKey())
+	if err != nil {
 		err = fmt.Errorf("allowServiceManager: %w", err)
 		goto errOccurred
 	}
@@ -304,7 +307,7 @@ func (proxy *Proxy) Start() error {
 	proxy.blocker.Add(1)
 	proxy.manager.SetSharedBlocker(&proxy.blocker)
 
-	if err = proxy.manager.Start(); err != nil {
+	if err = proxy.manager.Start(notAddedLinks); err != nil {
 		err = fmt.Errorf("proxy.manager.Start: %w", err)
 		goto errOccurred
 	}
@@ -324,22 +327,19 @@ func (proxy *Proxy) Start() error {
 		err = fmt.Errorf("validateServiceDeps: %w", err)
 		goto errOccurred
 	}
-	if err = syncCommandDepOutbounds(proxy.TopologyConnection, proxy.mushroomURL); err != nil {
-		err = fmt.Errorf("syncCommandOutbounds: %w", err)
-		goto errOccurred
-	}
-	if err = syncHandlerDepOutbounds(proxy, proxy.TopologyConnection, proxy.mushroomURL); err != nil {
-		err = fmt.Errorf("syncHandlerDepOutbounds: %w", err)
-		goto errOccurred
-	}
 
 	tp = proxy.topology()
-	if err = tp.ValidateProtocolOrder(proxy.dereference()); err != nil {
+	missingLinks, err = tp.ValidateProtocolOrder(proxy.dereference())
+	if err != nil {
 		err = fmt.Errorf("topology.ValidateProtocolOrder: %w", err)
 		goto errOccurred
 	}
-	if err = tp.ValidateInprocServiceManagers(); err != nil {
-		err = fmt.Errorf("topology.ValidateInprocServiceManagers: %w", err)
+	if err = acceptMissingProtocolLinks(missingLinks, notAddedLinks); err != nil {
+		err = fmt.Errorf("topology.ValidateProtocolOrder: %w", err)
+		goto errOccurred
+	}
+	if err = tp.ValidateInprocServiceManager(); err != nil {
+		err = fmt.Errorf("topology.ValidateInprocServiceManager: %w", err)
 		goto errOccurred
 	}
 	if inprocServices, err = tp.InprocessDepNumber(proxy.dereference()); err != nil {
@@ -363,7 +363,7 @@ func (proxy *Proxy) Start() error {
 		goto errOccurred
 	}
 	if err = npacRegisterOutbounds(proxy.TopologyConnection, proxy.mushroomURL); err != nil {
-		err = fmt.Errorf("registerOutbounds: %w", err)
+		err = fmt.Errorf("npacRegisterOutbounds: %w", err)
 		goto errOccurred
 	}
 

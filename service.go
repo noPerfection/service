@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/noPerfection/datatype"
@@ -48,7 +49,7 @@ func handlerDepProxyOutboundTargets(tp topology.TopologyInterface, serviceURL mu
 			return "", nil, fmt.Errorf("mushroom.Parse('%s'): %w", proxies[proxyIndex+1], err)
 		}
 		outboundURL, err := tp.GetFacade(proxyMushroomURL.AsDereference().String())
-		return outboundURL, nil, err
+		return outboundURL, nil, fmt.Errorf("tp.GetFacade(%s): %w", proxyMushroomURL.AsDereference().String(), err)
 	}
 
 	commandOutbounds := make(map[string]string)
@@ -109,10 +110,13 @@ func commandDepByName(handlerConfig config.Handler, command string) (config.DepS
 //
 // so that the dep service's manager handler can authenticate connections from
 // this manager by resolving the reference at allow-time.
-func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.TopologyURL, mgrPublicKey string) error {
+//
+// A dependency whose service record is not in the topology yet is skipped.
+// notAddedLinks holds the full link from GetLink for each skipped dependency.
+func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.TopologyURL, mgrPublicKey string) ([]string, error) {
 	serviceConfig, err := tp.Service(serviceURL.AsDereference().String())
 	if err != nil {
-		return fmt.Errorf("topology.Service('%s'): %w", serviceURL.AsDereference().String(), err)
+		return nil, fmt.Errorf("topology.Service('%s'): %w", serviceURL.AsDereference().String(), err)
 	}
 	managerLink := serviceURL.New(config.ServiceManagerCategory)
 
@@ -122,7 +126,7 @@ func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.Topo
 	if existing, _ := serviceConfig.Parameters[manager.ManagerPublicKeyParam].(string); existing != mgrPublicKey {
 		serviceConfig.Parameters[manager.ManagerPublicKeyParam] = mgrPublicKey
 		if err := tp.SetService(serviceConfig); err != nil {
-			return fmt.Errorf("topology.SetService('%s') store public key: %w", serviceConfig.Name, err)
+			return nil, fmt.Errorf("topology.SetService('%s') store public key: %w", serviceConfig.Name, err)
 		}
 	}
 
@@ -132,14 +136,14 @@ func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.Topo
 		for _, u := range dep.Proxies {
 			link, err := tp.GetLink(u)
 			if err != nil {
-				return fmt.Errorf("topology.GetLink('%s'): %w", u, err)
+				return nil, fmt.Errorf("topology.GetLink('%s'): %w", u, err)
 			}
 			depServiceURLs[link] = struct{}{}
 		}
 		for _, u := range dep.Extensions {
 			link, err := tp.GetLink(u)
 			if err != nil {
-				return fmt.Errorf("topology.GetLink('%s'): %w", u, err)
+				return nil, fmt.Errorf("topology.GetLink('%s'): %w", u, err)
 			}
 			depServiceURLs[link] = struct{}{}
 		}
@@ -153,27 +157,32 @@ func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.Topo
 			for _, u := range dep.Proxies {
 				link, err := tp.GetLink(u)
 				if err != nil {
-					return fmt.Errorf("topology.GetLink('%s'): %w", u, err)
+					return nil, fmt.Errorf("topology.GetLink('%s'): %w", u, err)
 				}
 				depServiceURLs[link] = struct{}{}
 			}
 			for _, u := range dep.Extensions {
 				link, err := tp.GetLink(u)
 				if err != nil {
-					return fmt.Errorf("topology.GetLink('%s'): %w", u, err)
+					return nil, fmt.Errorf("topology.GetLink('%s'): %w", u, err)
 				}
 				depServiceURLs[link] = struct{}{}
 			}
 		}
 	}
+	notAddedLinks := make([]string, 0)
 	for svcURL := range depServiceURLs {
 		mushroomURL, err := mushroom.Parse(svcURL)
 		if err != nil {
-			return fmt.Errorf("mushroom.Parse(%q): %w", svcURL, err)
+			return nil, fmt.Errorf("mushroom.Parse(%q): %w", svcURL, err)
 		}
 		depService, err := tp.Service(mushroomURL.AsDereference().String())
 		if err != nil {
-			return fmt.Errorf("topology.Service('%s'): %w", svcURL, err)
+			if errors.Is(err, config.ErrServiceNotFound) {
+				notAddedLinks = append(notAddedLinks, svcURL)
+				continue
+			}
+			return nil, fmt.Errorf("topology.Service('%s'): %w", svcURL, err)
 		}
 		if !mushroom.IsAllowedPublicKeyMismatch(&depService, managerLink, serviceURL.ResourcePublicKey()) {
 			continue
@@ -185,6 +194,18 @@ func allowServiceManager(tp topology.TopologyInterface, serviceURL mushroom.Topo
 	}
 
 	return notAddedLinks, nil
+}
+
+// acceptMissingProtocolLinks allows a protocol-order skip only when that full link
+// was already recorded in notAddedLinks. Any other missing link is an error.
+func acceptMissingProtocolLinks(missing []string, notAddedLinks []string) error {
+	for _, link := range missing {
+		if containsString(notAddedLinks, link) {
+			continue
+		}
+		return fmt.Errorf("dependency %q is not in the topology", link)
+	}
+	return nil
 }
 
 // validateServiceDeps checks handler dependencies and command dependencies
@@ -225,180 +246,6 @@ func validateServiceDeps(svc Service, topologyConnection *TopologyConnection, se
 	return nil
 }
 
-// For every proxy in a command’s chain, figure out who it forwards to,
-// write that into the proxy’s config, save it, and tell the running proxy to reload.
-func syncCommandOutbounds(topologyConnection *TopologyConnection, serviceURL mushroom.TopologyURL) error {
-	serviceConfig, err := topologyConnection.topology().Service(serviceURL.AsDereference().String())
-	if err != nil {
-		return fmt.Errorf("topology.Service('%s'): %w", serviceURL.AsDereference().String(), err)
-	}
-
-	for handlerIndex := range serviceConfig.Handlers {
-		handler, _ := serviceConfig.Handlers[handlerIndex].AsIndependentHandler()
-		if handler.Category == config.ServiceManagerCategory || len(handler.CommandDeps) == 0 {
-			continue
-		}
-
-		for depIndex := range handler.CommandDeps {
-			dep := &handler.CommandDeps[depIndex]
-			for proxyIndex := range dep.Proxies {
-				proxyURL := dep.Proxies[proxyIndex]
-				var outboundURL string
-				if proxyIndex+1 < len(dep.Proxies) {
-					proxyMushroomURL, err := mushroom.Parse(dep.Proxies[proxyIndex+1])
-					if err != nil {
-						return fmt.Errorf("mushroom.Parse(%q): %w", dep.Proxies[proxyIndex+1], err)
-					}
-					outboundURL, err = topologyConnection.topology().GetFacade(proxyMushroomURL.AsDereference().String(), dep.Name)
-					if err != nil {
-						return fmt.Errorf("GetFacade(%q): %w", proxyMushroomURL.AsDereference().String(), err)
-					}
-				} else {
-					outboundURL = serviceURL.New(handler.Category).String()
-				}
-				if err := syncCommandProxyOutbound(topologyConnection, dep.Name, proxyURL, outboundURL); err != nil {
-					return fmt.Errorf("handler %q command %q proxy %q: %w", handler.Category, dep.Name, proxyURL, err)
-				}
-			}
-		}
-	}
-
-	return nil
-}
-
-func syncCommandProxyOutbound(topologyConnection *TopologyConnection, command string, proxyHandlerUrl string, outboundURL string) error {
-	handler, err := topologyConnection.resolveTopologyHandler(proxyHandlerUrl)
-	if err != nil {
-		return err
-	}
-	proxyHandler, ok := handler.AsProxyHandler()
-	if !ok {
-		return fmt.Errorf("dep %q is not a proxy handler", proxyHandlerUrl)
-	}
-	proxyHandler, ok = normalizeProxyHandlerOutbounds(proxyHandler).AsProxyHandler()
-	if !ok {
-		return fmt.Errorf("dep %q is not a proxy handler", proxyHandlerUrl)
-	}
-	updated := false
-	if !containsString(proxyHandler.Routes, command) {
-		proxyHandler.Routes = append(proxyHandler.Routes, command)
-		updated = true
-	}
-	updatedOutbound := proxyHandler.SetOutbound(outboundURL)
-	updated = updated || updatedOutbound
-	var updatedForward bool
-	proxyHandler, updatedForward = ensureProxyHandlerForward(proxyHandler, command, outboundURL)
-	updated = updated || updatedForward
-
-	if updated {
-		if err := topologyConnection.setTopologyHandler(proxyHandler, proxyHandlerUrl); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func syncHandlerDepOutbounds(selft Service, topologyConnection *TopologyConnection, serviceURL mushroom.TopologyURL) error {
-	serviceConfig, err := topologyConnection.topology().Service(serviceURL.AsDereference().String())
-	if err != nil {
-		return fmt.Errorf("topology.Service('%s'): %w", serviceURL.AsDereference().String(), err)
-	}
-	if len(serviceConfig.HandlerDeps) == 0 {
-		return nil
-	}
-
-	for depIndex := range serviceConfig.HandlerDeps {
-		dep := &serviceConfig.HandlerDeps[depIndex]
-		if len(dep.Proxies) == 0 {
-			continue
-		}
-
-		handlerVariant, err := serviceConfig.HandlerByCategory(dep.Name)
-		if err != nil {
-			return fmt.Errorf("handler dep %q: %w", dep.Name, err)
-		}
-		handler, ok := handlerIndependentForDeps(handlerVariant)
-		if !ok {
-			return fmt.Errorf("handlerIndependentForDeps(%q): is not independent handler", dep.Name)
-		}
-		routes, err := selft.getRoutes(&serviceConfig, dep)
-		if err != nil {
-			return fmt.Errorf("handler dep %q route commands: %w", dep.Name, err)
-		}
-		if len(routes) == 0 {
-			continue
-		}
-
-		for proxyIndex := range dep.Proxies {
-			proxyURL := dep.Proxies[proxyIndex]
-			outbound, commandOutbounds, err := handlerDepProxyOutboundTargets(topologyConnection.topology(), serviceURL, handler, dep.Proxies, proxyIndex, routes)
-			if err != nil {
-				return fmt.Errorf("handler %q proxy %q outbound: %w", dep.Name, proxyURL, err)
-			}
-			if err := syncHandlerDepProxyOutbounds(topologyConnection, routes, proxyURL, outbound, commandOutbounds); err != nil {
-				return fmt.Errorf("handler %q proxy %q: %w", dep.Name, proxyURL, err)
-			}
-		}
-	}
-
-	return nil
-}
-
-func syncHandlerDepProxyOutbounds(topologyConnection *TopologyConnection, routes []string, proxyHandlerUrl string, outboundURL string, commandOutbounds map[string]string) error {
-	handler, err := topologyConnection.resolveTopologyHandler(proxyHandlerUrl)
-	if err != nil {
-		return err
-	}
-	proxyHandler, ok := handler.AsProxyHandler()
-	if !ok {
-		return fmt.Errorf("dep %q is not a proxy handler", proxyHandlerUrl)
-	}
-	proxyHandler, ok = normalizeProxyHandlerOutbounds(proxyHandler).AsProxyHandler()
-	if !ok {
-		return fmt.Errorf("dep %q is not a proxy handler", proxyHandlerUrl)
-	}
-	updated := false
-	if !stringSlicesEqual(proxyHandler.Routes, routes) {
-		proxyHandler.Routes = append([]string(nil), routes...)
-		updated = true
-	}
-	outbounds := append([]string(nil), proxyHandler.Outbounds...)
-	if outboundURL != "" {
-		outbounds = appendUnique(outbounds, outboundURL)
-	}
-	for command, commandOutboundURL := range commandOutbounds {
-		outbounds = appendUnique(outbounds, commandOutboundURL)
-		var updatedForward bool
-		proxyHandler, updatedForward = ensureProxyHandlerForward(proxyHandler, command, commandOutboundURL)
-		updated = updated || updatedForward
-	}
-	for _, forwardURL := range proxyHandler.Forward {
-		outbounds = appendUnique(outbounds, forwardURL)
-	}
-	if !stringSlicesEqual(proxyHandler.Outbounds, outbounds) {
-		proxyHandler.Outbounds = outbounds
-		updated = true
-	}
-	if updated {
-		if err := topologyConnection.setTopologyHandler(proxyHandler, proxyHandlerUrl); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureProxyHandlerForward(proxyConfig config.ProxyHandler, command string, outboundURL string) (config.ProxyHandler, bool) {
-	if proxyConfig.Forward == nil {
-		proxyConfig.Forward = make(map[string]string)
-	}
-	if proxyConfig.Forward[command] == outboundURL {
-		return proxyConfig, false
-	}
-	proxyConfig.Forward[command] = outboundURL
-	proxyConfig.SetOutbound(outboundURL)
-	return proxyConfig, true
-}
-
 // npacRegisterOutbounds registers every handler-dep, command-dep, and service-manager facade with npac
 // so nested handler calls can resolve outbound CURVE keys and control endpoints.
 //
@@ -425,7 +272,7 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 		}
 		endpoint, publicKey, err := getEndpointAndPublicKey(topologyConnection, facadeURL)
 		if err != nil {
-			return err
+			return fmt.Errorf("getEndpointAndPublicKey(%s): %w", facadeURL, err)
 		}
 		if err := autocontext.RegisterOutbound(endpoint, facadeURL, publicKey); err != nil {
 			return fmt.Errorf("npac.RegisterOutbound(%q): %w", facadeURL, err)
@@ -439,13 +286,30 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 		if err != nil {
 			return fmt.Errorf("mushroom.As(%q): %w", facadeURL, err)
 		}
-		return registerFacade(managerMushroomURL.String())
+		err = registerFacade(managerMushroomURL.String())
+		if err != nil {
+			return fmt.Errorf("registerFacade(%s): %w", managerMushroomURL.String(), err)
+		}
+		return nil
+	}
+
+	serviceMissing := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		if errors.Is(err, config.ErrServiceNotFound) {
+			return true
+		}
+		return strings.Contains(err.Error(), config.ErrServiceNotFound.Error())
 	}
 
 	for _, dep := range serviceConfig.HandlerDeps {
 		for _, proxy := range dep.Proxies {
 			link, err := topologyConnection.topology().GetLink(proxy)
 			if err != nil {
+				if serviceMissing(err) {
+					continue
+				}
 				return fmt.Errorf("topology.GetLink('%s'): %w", proxy, err)
 			}
 			proxyMushroomURL, err := mushroom.Parse(link)
@@ -454,6 +318,9 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 			}
 			facadeURL, err := topologyConnection.topology().GetFacade(proxyMushroomURL.AsDereference().String())
 			if err != nil {
+				if serviceMissing(err) {
+					continue
+				}
 				return fmt.Errorf("HandlerDeps[name: %q].Proxies[%q]: %w", dep.Name, proxy, err)
 			}
 			if err := registerFacade(facadeURL); err != nil {
@@ -466,6 +333,9 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 		for _, extension := range dep.Extensions {
 			link, err := topologyConnection.topology().GetLink(extension)
 			if err != nil {
+				if serviceMissing(err) {
+					continue
+				}
 				return fmt.Errorf("topology.GetLink('%s'): %w", extension, err)
 			}
 			extensionMushroomURL, err := mushroom.Parse(link)
@@ -474,6 +344,9 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 			}
 			facadeURL, err := topologyConnection.topology().GetFacade(extensionMushroomURL.AsDereference().String())
 			if err != nil {
+				if serviceMissing(err) {
+					continue
+				}
 				return fmt.Errorf("HandlerDeps[name: %q].Extensions[%q]: %w", dep.Name, extension, err)
 			}
 			if err := registerFacade(facadeURL); err != nil {
@@ -494,6 +367,9 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 			for _, proxy := range dep.Proxies {
 				link, err := topologyConnection.topology().GetLink(proxy)
 				if err != nil {
+					if serviceMissing(err) {
+						continue
+					}
 					return fmt.Errorf("topology.GetLink('%s'): %w", proxy, err)
 				}
 				proxyMushroomURL, err := mushroom.Parse(link)
@@ -502,6 +378,9 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 				}
 				facadeURL, err := topologyConnection.topology().GetFacade(proxyMushroomURL.AsDereference().String(), dep.Name)
 				if err != nil {
+					if serviceMissing(err) {
+						continue
+					}
 					return fmt.Errorf("GetFacade(%q): %w", proxyMushroomURL.AsDereference().String(), err)
 				}
 				if err := registerFacade(facadeURL); err != nil {
@@ -514,6 +393,9 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 			for _, extension := range dep.Extensions {
 				link, err := topologyConnection.topology().GetLink(extension)
 				if err != nil {
+					if serviceMissing(err) {
+						continue
+					}
 					return fmt.Errorf("topology.GetLink('%s'): %w", extension, err)
 				}
 				extensionMushroomURL, err := mushroom.Parse(link)
@@ -522,6 +404,9 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 				}
 				facadeURL, err := topologyConnection.topology().GetFacade(extensionMushroomURL.AsDereference().String(), dep.Name)
 				if err != nil {
+					if serviceMissing(err) {
+						continue
+					}
 					return fmt.Errorf("Handlers[category: %q].CommandDeps[name: %q].Extensions[%q]: %w", handler.Category, dep.Name, extension, err)
 				}
 				if err := registerFacade(facadeURL); err != nil {
@@ -568,15 +453,6 @@ func getEndpointAndPublicKey(topologyConnection *TopologyConnection, facadeURL s
 //
 //---------------------------------------------------
 
-func normalizeProxyHandlerOutbounds(handler config.Handler) config.Handler {
-	proxyHandler, ok := handler.AsProxyHandler()
-	if !ok || proxyHandler.Outbounds != nil {
-		return handler
-	}
-	proxyHandler.Outbounds = []string{}
-	return proxyHandler
-}
-
 func newHandler(handlerType config.HandlerType) (protocolHandler.Interface, error) {
 	switch handlerType {
 	case config.SyncReplierType:
@@ -608,16 +484,4 @@ func containsString(values []string, value string) bool {
 		}
 	}
 	return false
-}
-
-func stringSlicesEqual(a []string, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

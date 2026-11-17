@@ -290,6 +290,8 @@ func (ext *Extension) Start() error {
 	var handlerURL mushroom.TopologyURL
 	var tp topology.TopologyInterface
 	var npacAnyContextPushed bool
+	var notAddedLinks []string
+	var missingLinks []string
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
 		goto errOccurred
@@ -371,12 +373,8 @@ func (ext *Extension) Start() error {
 	}
 
 	tp = ext.topology()
-	if err = tp.ValidateProtocolOrder(ext.mushroomURL.AsDereference().String()); err != nil {
-		err = fmt.Errorf("topology.ValidateProtocolOrder: %w", err)
-		goto errOccurred
-	}
-	if err = tp.ValidateInprocServiceManagers(); err != nil {
-		err = fmt.Errorf("topology.ValidateInprocServiceManagers: %w", err)
+	if err = tp.ValidateInprocServiceManager(); err != nil {
+		err = fmt.Errorf("topology.ValidateInprocServiceManager: %w", err)
 		goto errOccurred
 	}
 	if inprocServices, err = tp.InprocessDepNumber(ext.mushroomURL.AsDereference().String()); err != nil {
@@ -390,7 +388,8 @@ func (ext *Extension) Start() error {
 		goto errOccurred
 	}
 
-	if err = allowServiceManager(ext.topology(), ext.mushroomURL, ext.manager.PublicKey()); err != nil {
+	notAddedLinks, err = allowServiceManager(ext.topology(), ext.mushroomURL, ext.manager.PublicKey())
+	if err != nil {
 		err = fmt.Errorf("allowServiceManager: %w", err)
 		goto errOccurred
 	}
@@ -414,7 +413,7 @@ func (ext *Extension) Start() error {
 	ext.blocker.Add(1)
 
 	ext.manager.SetSharedBlocker(&ext.blocker)
-	if err = ext.manager.Start(); err != nil {
+	if err = ext.manager.Start(notAddedLinks); err != nil {
 		err = fmt.Errorf("service.manager.Start: %w", err)
 		goto errOccurred
 	}
@@ -435,12 +434,13 @@ func (ext *Extension) Start() error {
 		err = fmt.Errorf("validateServiceDeps: %w", err)
 		goto errOccurred
 	}
-	if err = syncCommandDepOutbounds(ext.TopologyConnection, ext.mushroomURL); err != nil {
-		err = fmt.Errorf("syncCommandOutbounds: %w", err)
+	missingLinks, err = tp.ValidateProtocolOrder(ext.mushroomURL.AsDereference().String())
+	if err != nil {
+		err = fmt.Errorf("topology.ValidateProtocolOrder: %w", err)
 		goto errOccurred
 	}
-	if err = syncHandlerDepOutbounds(ext, ext.TopologyConnection, ext.mushroomURL); err != nil {
-		err = fmt.Errorf("syncHandlerDepOutbounds: %w", err)
+	if err = acceptMissingProtocolLinks(missingLinks, notAddedLinks); err != nil {
+		err = fmt.Errorf("topology.ValidateProtocolOrder: %w", err)
 		goto errOccurred
 	}
 	if inprocServices > 0 {
@@ -459,7 +459,7 @@ func (ext *Extension) Start() error {
 		goto errOccurred
 	}
 	if err = npacRegisterOutbounds(ext.TopologyConnection, ext.mushroomURL); err != nil {
-		err = fmt.Errorf("registerOutbounds: %w", err)
+		err = fmt.Errorf("npacRegisterOutbounds: %w", err)
 		goto errOccurred
 	}
 	if err = ext.manager.Handshake(); err != nil {

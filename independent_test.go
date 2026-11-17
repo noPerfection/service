@@ -669,18 +669,6 @@ func TestHandlerDepProxyOutboundTargetsUsesNextProxyThenCommandProxyForwards(t *
 	require.Contains(t, commandOutbounds["hello"], "services[name:default-name-proxy]")
 }
 
-func TestEnsureProxyHandlerForwardSetsCommandOutboundURL(t *testing.T) {
-	proxyConfig := topologyConfig.ProxyHandler{}
-	outboundURL := outboundLink("next-proxy", "proxy-api")
-
-	proxyConfig, changed := ensureProxyHandlerForward(proxyConfig, "hello", outboundURL)
-	require.True(t, changed)
-	require.Equal(t, map[string]string{"hello": outboundURL}, proxyConfig.Forward)
-
-	proxyConfig, changed = ensureProxyHandlerForward(proxyConfig, "hello", outboundURL)
-	require.False(t, changed)
-}
-
 func TestValidateProtocolOrders(t *testing.T) {
 	serviceTCP := func(t *testing.T) topologyConfig.Service {
 		return protocolOutboundService(t, "service", topologyConfig.IndependentType, "tcp")
@@ -880,7 +868,7 @@ func TestValidateProtocolOrders(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			services := append(tt.fixture(t), tt.service)
 			cfg := setupProtocolValidationConfig(t, services...)
-			err := cfg.ValidateProtocolOrdersFor(tt.service)
+			_, err := cfg.ValidateProtocolOrdersFor(tt.service)
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return

@@ -311,6 +311,8 @@ func (independent *Independent) Start() error {
 	var tp topology.TopologyInterface
 	var npacAnyContextPushed bool
 	var handlersStarted bool
+	var notAddedLinks []string
+	var missingLinks []string
 
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
@@ -379,7 +381,7 @@ func (independent *Independent) Start() error {
 		err = fmt.Errorf("addManagerEndpoint: %w", err)
 		goto errOccurred
 	}
-	// We call it after hardcoded stuff, just in case if user passed hardcoded manager data.
+	// We call it after adding a manager endpoint, just in case if a user passed the manager endpoint.
 	if err = independent.ensureServiceManager(); err != nil {
 		err = fmt.Errorf("ensureServiceManager: %w", err)
 		goto errOccurred
@@ -401,7 +403,8 @@ func (independent *Independent) Start() error {
 		goto errOccurred
 	}
 
-	if err = allowServiceManager(independent.topology(), independent.mushroomURL, independent.manager.PublicKey()); err != nil {
+	notAddedLinks, err = allowServiceManager(independent.topology(), independent.mushroomURL, independent.manager.PublicKey())
+	if err != nil {
 		err = fmt.Errorf("allowServiceManager: %w", err)
 		goto errOccurred
 	}
@@ -426,7 +429,7 @@ func (independent *Independent) Start() error {
 	independent.blocker.Add(1)
 
 	independent.manager.SetSharedBlocker(&independent.blocker)
-	if err = independent.manager.Start(); err != nil {
+	if err = independent.manager.Start(notAddedLinks); err != nil {
 		err = fmt.Errorf("service.manager.Start: %w", err)
 		goto errOccurred
 	}
@@ -447,22 +450,19 @@ func (independent *Independent) Start() error {
 		err = fmt.Errorf("validateServiceDeps: %w", err)
 		goto errOccurred
 	}
-	if err = syncCommandDepOutbounds(independent.TopologyConnection, independent.mushroomURL); err != nil {
-		err = fmt.Errorf("syncCommandDepOutbounds: %w", err)
-		goto errOccurred
-	}
-	if err = syncHandlerDepOutbounds(independent, independent.TopologyConnection, independent.mushroomURL); err != nil {
-		err = fmt.Errorf("syncHandlerDepOutbounds: %w", err)
-		goto errOccurred
-	}
 
 	tp = independent.topology()
-	if err = tp.ValidateProtocolOrder(independent.dereference()); err != nil {
+	missingLinks, err = tp.ValidateProtocolOrder(independent.dereference())
+	if err != nil {
 		err = fmt.Errorf("topology.ValidateProtocolOrder: %w", err)
 		goto errOccurred
 	}
-	if err = tp.ValidateInprocServiceManagers(); err != nil {
-		err = fmt.Errorf("topology.ValidateInprocServiceManagers: %w", err)
+	if err = acceptMissingProtocolLinks(missingLinks, notAddedLinks); err != nil {
+		err = fmt.Errorf("topology.ValidateProtocolOrder: %w", err)
+		goto errOccurred
+	}
+	if err = tp.ValidateInprocServiceManager(); err != nil {
+		err = fmt.Errorf("topology.ValidateInprocServiceManager: %w", err)
 		goto errOccurred
 	}
 	if inprocServices, err = tp.InprocessDepNumber(independent.dereference()); err != nil {
@@ -486,7 +486,7 @@ func (independent *Independent) Start() error {
 		goto errOccurred
 	}
 	if err = npacRegisterOutbounds(independent.TopologyConnection, independent.mushroomURL); err != nil {
-		err = fmt.Errorf("registerOutbounds: %w", err)
+		err = fmt.Errorf("npacRegisterOutbounds: %w", err)
 		goto errOccurred
 	}
 	if err = independent.manager.Handshake(); err != nil {

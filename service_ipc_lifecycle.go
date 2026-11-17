@@ -140,7 +140,10 @@ func startIpcService(tp topology.TopologyInterface, manager topology.NodeInterfa
 
 	depService, err := tp.Service(mushroomURL.AsDereference().String())
 	if err != nil {
-		return err
+		if errors.Is(err, config.ErrServiceNotFound) {
+			return nil
+		}
+		return fmt.Errorf("topology.Service('%s'): %w", mushroomURL.AsDereference().String(), err)
 	}
 	if _, done := startedRefs[depService.Name]; done {
 		return nil
@@ -193,7 +196,7 @@ func startIpcServicesFor(tp topology.TopologyInterface, manager topology.NodeInt
 				return fmt.Errorf("topology.GetLink('%s'): %w", proxy, err)
 			}
 			if err := startIpcService(tp, manager, ipcStarted, link, startedRefs); err != nil {
-				return fmt.Errorf("handler dep %q proxy %q: %w", dep.Name, proxy, err)
+				return fmt.Errorf("startIpcService(handlerDep: %q, proxy: %q): %w", dep.Name, proxy, err)
 			}
 		}
 		for _, extension := range dep.Extensions {
@@ -202,7 +205,7 @@ func startIpcServicesFor(tp topology.TopologyInterface, manager topology.NodeInt
 				return fmt.Errorf("topology.GetLink('%s'): %w", extension, err)
 			}
 			if err := startIpcService(tp, manager, ipcStarted, link, startedRefs); err != nil {
-				return fmt.Errorf("handler dep %q extension %q: %w", dep.Name, extension, err)
+				return fmt.Errorf("startIpcService(handlerDep: %q, extension: %q): %w", dep.Name, extension, err)
 			}
 		}
 	}
@@ -219,7 +222,7 @@ func startIpcServicesFor(tp topology.TopologyInterface, manager topology.NodeInt
 					return fmt.Errorf("topology.GetLink('%s'): %w", proxy, err)
 				}
 				if err := startIpcService(tp, manager, ipcStarted, link, startedRefs); err != nil {
-					return fmt.Errorf("handler %q command %q proxy %q: %w", handler.Category, dep.Name, proxy, err)
+					return fmt.Errorf("startIpcService(handler: %s, command: %q, proxy: %q: %w", handler.Category, dep.Name, proxy, err)
 				}
 			}
 			for _, extension := range dep.Extensions {
@@ -228,7 +231,7 @@ func startIpcServicesFor(tp topology.TopologyInterface, manager topology.NodeInt
 					return fmt.Errorf("topology.GetLink('%s'): %w", extension, err)
 				}
 				if err := startIpcService(tp, manager, ipcStarted, link, startedRefs); err != nil {
-					return fmt.Errorf("handler %q command %q extension %q: %w", handler.Category, dep.Name, extension, err)
+					return fmt.Errorf("startIpcService(handler: %q, command: %q, extension %q): %w", handler.Category, dep.Name, extension, err)
 				}
 			}
 		}

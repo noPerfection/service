@@ -217,6 +217,9 @@ func (request *ProxyRequest) Forward() (ProxyReply, error) {
 			return ProxyReply{}, err
 		}
 	}
+	if command := commandFromOutboundURL(request.outboundURL); command != "" {
+		request.Command = command
+	}
 
 	switch c := client.(type) {
 	case protocolClient.RequestInterface:
@@ -251,6 +254,14 @@ func (request *ProxyRequest) Forward() (ProxyReply, error) {
 	default:
 		return ProxyReply{}, fmt.Errorf("unsupported outbound client for %q", request.outboundURL)
 	}
+}
+
+func commandFromOutboundURL(outboundURL string) string {
+	parsed, err := mushroom.Parse(outboundURL)
+	if err != nil || parsed.AdditionalProps == nil {
+		return ""
+	}
+	return parsed.AdditionalProps["command"]
 }
 
 func proxyReplyFromReply(reply message.ReplyInterface) (ProxyReply, error) {

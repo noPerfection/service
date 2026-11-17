@@ -1,9 +1,11 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/manager"
 	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/topology"
@@ -16,8 +18,9 @@ import (
 //
 // Used by the services.
 type TopologyConnection struct {
-	topologyHandler *topology.Handler // topology handles the configuration and dependencies
-	topologyClient  *topology.Client
+	topologyConfigPath string
+	topologyHandler    *topology.Handler // topology handles the configuration and dependencies
+	topologyClient     *topology.Client
 }
 
 func newTopologyConnection() *TopologyConnection {
@@ -31,9 +34,6 @@ func newTopologyConnection() *TopologyConnection {
 // SetTopologyParams configures the local topology handler before Start.
 // Supported keys: "filepath" — topology JSON path (default DefaultConfigPath).
 func (topologyConnection *TopologyConnection) SetTopologyParams(params map[string]any) error {
-	if topologyConnection.topologyHandler != nil {
-		return fmt.Errorf("topology handler already configured")
-	}
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -52,11 +52,7 @@ func (topologyConnection *TopologyConnection) SetTopologyParams(params map[strin
 			configPath = filepath
 		}
 	}
-	h, err := newTopologyHandler(configPath)
-	if err != nil {
-		return err
-	}
-	topologyConnection.topologyHandler = h
+	topologyConnection.topologyConfigPath = configPath
 	return nil
 }
 
@@ -72,13 +68,18 @@ func (topologyConnection *TopologyConnection) topology() topology.TopologyInterf
 
 // setupTopologyConnection starts topology handler if not started and sets the client.
 func (topologyConnection *TopologyConnection) setupTopologyConnection() error {
-	if err := topologyConnection.connectTopologyClientIfRunning(); err != nil {
-		return fmt.Errorf("connectTopologyClientIfRunning: %w", err)
+	running, err := topologyConnection.isTopologyHandlerRunning()
+	if err != nil {
+		return fmt.Errorf("isTopologyHandlerRunning: %w", err)
 	}
-	if topologyConnection.topologyClient == nil && topologyConnection.topologyHandler == nil {
-		h, err := newTopologyHandler(DefaultConfigPath)
+	if !running {
+		configPath := DefaultConfigPath
+		if topologyConnection.topologyConfigPath != "" {
+			configPath = topologyConnection.topologyConfigPath
+		}
+		h, err := newTopologyHandler(configPath)
 		if err != nil {
-			return err
+			return fmt.Errorf("newTopologyHandler: %w", err)
 		}
 		topologyConnection.topologyHandler = h
 	}
@@ -96,27 +97,25 @@ func (topologyConnection *TopologyConnection) setupTopologyConnection() error {
 	return nil
 }
 
-func (topologyConnection *TopologyConnection) connectTopologyClientIfRunning() error {
-	if topologyConnection == nil || topologyConnection.topologyClient != nil {
-		return nil
+func (topologyConnection *TopologyConnection) isTopologyHandlerRunning() (bool, error) {
+	if topologyConnection.topologyClient != nil {
+		return true, nil
 	}
 	probe, err := topology.NewClient()
+	defer probe.Close()
 	if err != nil {
-		return fmt.Errorf("topology.NewClient: %w", err)
+		return false, fmt.Errorf("topology.NewClient: %w", err)
 	}
 	probe.Timeout(50 * time.Millisecond)
 	probe.Attempt(1)
 	running, err := probe.IsRunning()
-	_ = probe.Close()
-	if err != nil || !running {
-		return nil
-	}
-	client, err := topology.NewClient()
 	if err != nil {
-		return fmt.Errorf("topology.NewClient: %w", err)
+		if errors.Is(err, message.ErrReqTimeout) {
+			return false, nil
+		}
+		return false, fmt.Errorf("topologyClient.IsRunning: %w", err)
 	}
-	topologyConnection.topologyClient = client
-	return nil
+	return running, nil
 }
 
 func (topologyConnection *TopologyConnection) ensureTopologyClient() error {
@@ -128,32 +127,6 @@ func (topologyConnection *TopologyConnection) ensureTopologyClient() error {
 		return fmt.Errorf("topology.NewClient: %w", err)
 	}
 	topologyConnection.topologyClient = client
-	return nil
-}
-
-// depMushroomURL resolves a dep symbol or link to a TopologyURL via topology.GetLink.
-func depMushroomURL(tp topology.TopologyInterface, url string) (mushroom.TopologyURL, error) {
-	link, err := tp.GetLink(url)
-	if err != nil {
-		return mushroom.TopologyURL{}, fmt.Errorf("topology.GetLink(%q): %w", url, err)
-	}
-	u, err := mushroom.Parse(link)
-	if err != nil {
-		return mushroom.TopologyURL{}, fmt.Errorf("mushroom.Parse(%q): %w", link, err)
-	}
-	return u, nil
-}
-
-func (topologyConnection *TopologyConnection) setTopologyHandler(handler config.Handler, url string) error {
-	tp := topologyConnection.topology()
-	mushroomURL, err := mushroom.Parse(url)
-	if err != nil {
-		return fmt.Errorf("mushroom.Parse(%q): %w", url, err)
-	}
-	handlerURL := mushroomURL.HandlerLink().AsDereference().String()
-	if err := tp.SetHandler(handler, handlerURL); err != nil {
-		return fmt.Errorf("topology.SetHandler(%q): %w", handlerURL, err)
-	}
 	return nil
 }
 

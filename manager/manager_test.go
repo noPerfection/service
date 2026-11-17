@@ -243,7 +243,7 @@ func TestRemoteServicesReturnsConfiguredServices(t *testing.T) {
 	startTestRuntimeHandler(t, service)
 
 	manager := newTestManager(t, service, managerEndpoint)
-	require.NoError(t, manager.Start())
+	require.NoError(t, manager.Start(nil))
 
 	client, err := protocolClient.NewSyncReplier(managerEndpoint.Id, managerEndpoint.Port)
 	require.NoError(t, err)
@@ -288,7 +288,7 @@ func TestStopServiceWithNilBlockerStopsConfiguredHandlers(t *testing.T) {
 	startTestRuntimeHandler(t, service)
 
 	manager := newTestManager(t, service, managerEndpoint)
-	require.NoError(t, manager.Start())
+	require.NoError(t, manager.Start(nil))
 	require.True(t, manager.Running())
 	require.Len(t, manager.handlerControls, len(handlers))
 
@@ -313,7 +313,7 @@ func TestStopServiceWithNilSharedBlockerPointer(t *testing.T) {
 	manager := newTestManager(t, service, managerEndpoint)
 	var blocker *sync.WaitGroup
 	manager.SetSharedBlocker(&blocker)
-	require.NoError(t, manager.Start())
+	require.NoError(t, manager.Start(nil))
 
 	require.NoError(t, manager.StopService(service.Name))
 
@@ -333,7 +333,7 @@ func TestRemoteStopServiceWithNilBlocker(t *testing.T) {
 	startTestRuntimeHandler(t, service)
 
 	manager := newTestManager(t, service, managerEndpoint)
-	require.NoError(t, manager.Start())
+	require.NoError(t, manager.Start(nil))
 
 	client, err := protocolClient.NewSyncReplier(managerEndpoint.Id, managerEndpoint.Port)
 	require.NoError(t, err)
@@ -368,7 +368,7 @@ func TestStopServiceReleasesBlockerOnce(t *testing.T) {
 	blocker.Add(1)
 	sharedBlocker := blocker
 	manager.SetSharedBlocker(&sharedBlocker)
-	require.NoError(t, manager.Start())
+	require.NoError(t, manager.Start(nil))
 
 	released := make(chan struct{})
 	go func() {
@@ -402,7 +402,7 @@ func TestStopServiceStopsConfiguredHandlersAndManagerSockets(t *testing.T) {
 	startTestRuntimeHandler(t, service)
 
 	manager := newTestManager(t, service, managerEndpoint)
-	require.NoError(t, manager.Start())
+	require.NoError(t, manager.Start(nil))
 
 	require.NoError(t, manager.StopService(service.Name))
 
@@ -419,7 +419,7 @@ func TestStartFailsWhenTopologyClientIsNil(t *testing.T) {
 	require.NoError(t, err)
 	manager.topology = nil
 
-	require.EqualError(t, manager.Start(), "setHandlerControls: topology is nil")
+	require.EqualError(t, manager.Start(nil), "setHandlerControls: topology is nil")
 	require.False(t, manager.Running())
 }
 

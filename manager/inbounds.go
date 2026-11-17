@@ -204,7 +204,10 @@ func getHandlerInbounds(m ManagerInterface, tp *topology.Client, serviceConfig c
 			if err != nil {
 				return nil, fmt.Errorf("mushroom.Parse(%q): %w", proxyLink, err)
 			}
-			lastProxyURL := proxyMushroomURL.NewRouteURL(cmd)
+			lastProxyURL := proxyMushroomURL
+			if !proxyMushroomURL.IsRouteExist() {
+				lastProxyURL = proxyMushroomURL.NewRouteURL(cmd)
+			}
 
 			routes[cmdRouteURL.String()] = appendUnique(routes[cmdRouteURL.String()], lastProxyURL.String())
 			if err := buildCommandProxyChain(tp, routes, proxies, cmd, handlerDep); err != nil {
@@ -222,7 +225,11 @@ func getHandlerInbounds(m ManagerInterface, tp *topology.Client, serviceConfig c
 				if err != nil {
 					return nil, fmt.Errorf("mushroom.Parse(%q): %w", extLink, err)
 				}
-				extRouteURL := extMushroomURL.NewRouteURL(cmd)
+				extRouteURL := extMushroomURL
+				if !extMushroomURL.IsRouteExist() {
+					extRouteURL = extMushroomURL.NewRouteURL(cmd)
+				}
+
 				if _, exists := routes[extRouteURL.String()]; !exists {
 					routes[extRouteURL.String()] = []string{}
 				}
@@ -238,7 +245,10 @@ func getHandlerInbounds(m ManagerInterface, tp *topology.Client, serviceConfig c
 					if err != nil {
 						return nil, fmt.Errorf("mushroom.Parse(%q): %w", otherLink, err)
 					}
-					otherURL := otherMushroomURL.NewRouteURL(cmd)
+					otherURL := otherMushroomURL
+					if !otherMushroomURL.IsRouteExist() {
+						otherURL = otherMushroomURL.NewRouteURL(cmd)
+					}
 					routes[extRouteURL.String()] = appendUnique(routes[extRouteURL.String()], otherURL.String())
 				}
 				routes[extRouteURL.String()] = appendUnique(routes[extRouteURL.String()], cmdRouteURL.String())
@@ -259,8 +269,11 @@ func getHandlerInbounds(m ManagerInterface, tp *topology.Client, serviceConfig c
 				if err != nil {
 					return nil, fmt.Errorf("mushroom.Parse(%q): %w", lastHdLink, err)
 				}
-				lastHdURL := lastHdMushroomURL.NewRouteURL(cmd)
 
+				lastHdURL := lastHdMushroomURL
+				if !lastHdMushroomURL.IsRouteExist() {
+					lastHdURL = lastHdMushroomURL.NewRouteURL(cmd)
+				}
 				routes[cmdRouteURL.String()] = appendUnique(routes[cmdRouteURL.String()], lastHdURL.String())
 			}
 		}

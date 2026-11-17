@@ -3,6 +3,7 @@ package manager
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -173,6 +174,31 @@ func (h *NodeHandshake) start() error {
 	return nil
 }
 
+// Returns: endpoint, protocol and public key.
+// Public Key is optional.
+func (h *NodeHandshake) getManagerParameters(tp *topology.Client, url mushroom.TopologyURL) (message.Endpoint, string, string, error) {
+	depServiceConfig, err := tp.Service(url.As(mushroom.SERVICE).AsDereference().String())
+	if err != nil {
+		return message.Endpoint{}, "", "", fmt.Errorf("topology.Service(%q): %w", url.As(mushroom.SERVICE).AsDereference().String(), err)
+	}
+	endpoint, err := ManagerEndpointForService(depServiceConfig)
+	if err != nil {
+		return message.Endpoint{}, "", "", fmt.Errorf("ManagerEndpointForService(%q): %w", depServiceConfig.Name, err)
+	}
+	protocol := "inproc"
+	if endpoint.IsIpc() {
+		protocol = "ipc"
+	} else if endpoint.IsRemote() {
+		protocol = "tcp"
+	}
+	if depServiceConfig.Parameters != nil {
+		if pubKey, ok := depServiceConfig.Parameters[ManagerPublicKeyParam].(string); ok && pubKey != "" {
+			return endpoint, protocol, pubKey, nil
+		}
+	}
+	return endpoint, protocol, "", nil
+}
+
 func (h *NodeHandshake) setTopologyContext() error {
 	inbounds, err := getRouteInbounds(h.managerSelf)
 	if err != nil {
@@ -198,19 +224,15 @@ func (h *NodeHandshake) setTopologyContext() error {
 			}
 			depManagerURL = depManagerURL.New(config.ServiceManagerCategory)
 
-			depServiceConfig, err := h.managerSelf.getTopologyClient().Service(depManagerURL.As(mushroom.SERVICE).AsDereference().String())
+			endpoint, protocol, pubKey, err := h.getManagerParameters(h.managerSelf.getTopologyClient(), depManagerURL)
+			managerStatus := STATUS_MANAGER_UNSET
 			if err != nil {
-				return fmt.Errorf("topology.Service(%q): %w", depManagerURL.As(mushroom.SERVICE).AsDereference().String(), err)
-			}
-			endpoint, err := ManagerEndpointForService(depServiceConfig)
-			if err != nil {
-				return fmt.Errorf("ManagerEndpointForService(%q): %w", depServiceConfig.Name, err)
-			}
-			protocol := "inproc"
-			if endpoint.IsIpc() {
-				protocol = "ipc"
-			} else if endpoint.IsRemote() {
-				protocol = "tcp"
+				if !errors.Is(err, config.ErrServiceNotFound) {
+					return fmt.Errorf("getManagerParameters(%q): %w", depManagerURL, err)
+				}
+				managerStatus = STATUS_MANAGER_UNDEFINED
+			} else {
+				h.publicKeys[depManagerURL.String()] = pubKey
 			}
 
 			depStatus, err := context.newServiceStatus(h.serviceURL, &ServiceStatus{
@@ -218,7 +240,7 @@ func (h *NodeHandshake) setTopologyContext() error {
 				protocol:   protocol,
 				managerCon: &ManagerConnection{
 					status: ConnectionStatus{
-						status:      STATUS_MANAGER_UNSET,
+						status:      managerStatus,
 						updatedTime: time.Now(),
 						tick:        time.Now(),
 					},
@@ -228,11 +250,7 @@ func (h *NodeHandshake) setTopologyContext() error {
 			if err != nil {
 				return fmt.Errorf("newServiceStatus(%q): %w", depDeref, err)
 			}
-			if depServiceConfig.Parameters != nil {
-				if pubKey, ok := depServiceConfig.Parameters[ManagerPublicKeyParam].(string); ok && pubKey != "" {
-					h.publicKeys[depManagerURL.String()] = pubKey
-				}
-			}
+
 			depURLAsInbound := depManagerURL.As(mushroom.SERVICE).String()
 			depURLAsOutbound := depManagerURL.As(mushroom.SERVICE).AsDereference().String()
 
@@ -781,6 +799,22 @@ func (m *NodeHandshake) onSecureOutbounds(req message.RequestInterface) message.
 	replyKeys := datatype.New()
 	var firstErr error
 	for routeURL, item := range items {
+		sourceURL, err := mushroom.Parse(item.SourceURL)
+		if err != nil {
+			firstErr = fmt.Errorf("mushroom.Parse(source-url %q): %w", item.SourceURL, err)
+			break
+		}
+		targetURL, err := mushroom.Parse(item.TargetURL)
+		if err != nil {
+			firstErr = fmt.Errorf("mushroom.Parse(target-url %q): %w", item.TargetURL, err)
+			break
+		}
+		// This service owns the source route. When that route is a proxy handler,
+		// stamp Routes, Outbounds, and Forward here rather than at the caller's start.
+		if err := m.syncOutboundsInConfig(sourceURL, targetURL); err != nil {
+			firstErr = fmt.Errorf("syncOutboundsInConfig(sourceURL: %s, targetURL: %s): %w", sourceURL, targetURL, err)
+			break
+		}
 		pubKey, err := m.secureOneOutbound(contextURL, callerURL, item)
 		if err != nil {
 			if m.logger != nil {
@@ -789,15 +823,74 @@ func (m *NodeHandshake) onSecureOutbounds(req message.RequestInterface) message.
 			if firstErr == nil {
 				firstErr = err
 			}
-			continue
+			break
 		}
 		replyKeys.Set(routeURL, pubKey)
 	}
-	if len(replyKeys) == 0 {
+	if firstErr != nil {
 		return req.Fail(fmt.Sprintf("secure outbounds: %v", firstErr))
 	}
 
 	return req.Ok(datatype.New().Set("outbound-route-public-keys", replyKeys))
+}
+
+// syncOutboundsInConfig writes this service's proxy handler for one secured route.
+// The source route belongs to this service, so this process is the topology owner of that handler.
+// Independent and extension handlers are left unchanged.
+func (m *NodeHandshake) syncOutboundsInConfig(sourceURL, targetURL mushroom.TopologyURL) error {
+	if !sourceURL.IsRouteExist() {
+		return nil
+	}
+	command := ""
+	if sourceURL.AdditionalProps != nil {
+		command = sourceURL.AdditionalProps["command"]
+	}
+	if command == "" {
+		return nil
+	}
+
+	tp := m.managerSelf.getTopologyClient()
+	if tp == nil {
+		return fmt.Errorf("topology is nil")
+	}
+
+	handlerURL := sourceURL.HandlerLink().AsDereference().String()
+	record, err := tp.Handler(handlerURL)
+	if err != nil {
+		return fmt.Errorf("topology.Handler(%q): %w", handlerURL, err)
+	}
+	proxyHandler, ok := record.AsProxyHandler()
+	if !ok {
+		return nil
+	}
+	if proxyHandler.Outbounds == nil {
+		proxyHandler.Outbounds = []string{}
+	}
+
+	outboundURL := targetURL.HandlerLink().String()
+
+	updated := false
+	if !slices.Contains(proxyHandler.Routes, command) {
+		proxyHandler.Routes = append(proxyHandler.Routes, command)
+		updated = true
+	}
+	if proxyHandler.SetOutbound(outboundURL) {
+		updated = true
+	}
+	if proxyHandler.Forward == nil {
+		proxyHandler.Forward = make(map[string]string)
+	}
+	if proxyHandler.Forward[command] != outboundURL {
+		proxyHandler.Forward[command] = outboundURL
+		updated = true
+	}
+	if !updated {
+		return nil
+	}
+	if err := tp.SetHandler(proxyHandler, handlerURL); err != nil {
+		return fmt.Errorf("topology.SetHandler(%q): %w", handlerURL, err)
+	}
+	return nil
 }
 
 // secureOneOutbound inverts one root outbound into an inbound on this dependency.
@@ -1217,9 +1310,155 @@ func (m *NodeHandshake) evaluateStatus(node *topology.Client, contextURL string,
 	return status, nil
 }
 
+// refreshUndefinedManager looks up a dependency that was missing from the topology.
+// config.ErrServiceNotFound ticks the undefined status. A found service becomes manager-unset
+// and stores its public key, endpoint, and protocol.
+func (m *NodeHandshake) refreshUndefinedManager(depStatus *ServiceStatus) error {
+	if depStatus == nil || depStatus.managerCon == nil || depStatus.managerCon.status.Get() != STATUS_MANAGER_UNDEFINED {
+		return nil
+	}
+	tp := m.managerSelf.getTopologyClient()
+	if tp == nil {
+		return fmt.Errorf("topology is nil")
+	}
+
+	endpoint, protocol, pubKey, err := m.getManagerParameters(tp, depStatus.serviceURL)
+	if err != nil {
+		if errors.Is(err, config.ErrServiceNotFound) {
+			depStatus.managerCon.status.Tick()
+			return nil
+		}
+		return fmt.Errorf("getManagerParameters(%q): %w", depStatus.serviceURL, err)
+	}
+
+	m.publicKeys[depStatus.serviceURL.String()] = pubKey
+	depStatus.protocol = protocol
+	depStatus.managerCon.endpoint = endpoint
+	if _, err := tp.ValidateProtocolOrder(m.serviceURL.As(mushroom.SERVICE).AsDereference().String()); err != nil {
+		return fmt.Errorf("ValidateProtocolOrder: %w", err)
+	}
+	depURL := depStatus.serviceURL.As(mushroom.SERVICE).AsDereference().String()
+	if err := tp.ValidateInprocServiceManager(depURL); err != nil {
+		return fmt.Errorf("ValidateInprocServiceManager(%q): %w", depURL, err)
+	}
+	if err := npacRegisterDepOutbound(tp, depURL); err != nil {
+		return fmt.Errorf("npacRegisterDepOutbound(%q): %w", depURL, err)
+	}
+	depStatus.managerCon.status.Set(STATUS_MANAGER_UNSET)
+	return nil
+}
+
+// npacRegisterDepOutbound registers one revived dependency facade and its service manager.
+// The dependency has been restored, so a missing service is an error.
+func npacRegisterDepOutbound(tp topology.TopologyInterface, depURL string, command ...string) error {
+	if tp == nil {
+		return fmt.Errorf("topology is nil")
+	}
+	link, err := tp.GetLink(depURL)
+	if err != nil {
+		return fmt.Errorf("GetLink(%q): %w", depURL, err)
+	}
+	depMushroomURL, err := mushroom.Parse(link)
+	if err != nil {
+		return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
+	}
+	deref := depMushroomURL.AsDereference().String()
+	var facadeURL string
+	if len(command) > 0 && command[0] != "" {
+		facadeURL, err = tp.GetFacade(deref, command[0])
+	} else {
+		facadeURL, err = tp.GetFacade(deref)
+	}
+	if err != nil {
+		return fmt.Errorf("GetFacade(%q): %w", deref, err)
+	}
+
+	autocontext := protocolClient.NewAutocontext()
+	if autocontext == nil {
+		return fmt.Errorf("failed to create npac autocontext")
+	}
+	defer func() { _ = autocontext.Close() }()
+
+	if err := registerNpacFacade(tp, autocontext, facadeURL); err != nil {
+		return err
+	}
+	managerURL, err := mushroom.As(facadeURL, config.ServiceManagerCategory)
+	if err != nil {
+		return fmt.Errorf("mushroom.As(%q): %w", facadeURL, err)
+	}
+	return registerNpacFacade(tp, autocontext, managerURL.String())
+}
+
+func registerNpacFacade(tp topology.TopologyInterface, autocontext *protocolClient.Autocontext, facadeURL string) error {
+	if facadeURL == "" {
+		return nil
+	}
+	endpoint, publicKey, err := facadeEndpointAndPublicKey(tp, facadeURL)
+	if err != nil {
+		return fmt.Errorf("facadeEndpointAndPublicKey(%s): %w", facadeURL, err)
+	}
+	if err := autocontext.RegisterOutbound(endpoint, facadeURL, publicKey); err != nil {
+		return fmt.Errorf("npac.RegisterOutbound(%q): %w", facadeURL, err)
+	}
+	return nil
+}
+
+func facadeEndpointAndPublicKey(tp topology.TopologyInterface, facadeURL string) (message.Endpoint, string, error) {
+	facade, err := mushroom.Parse(facadeURL)
+	if err != nil {
+		return message.Endpoint{}, "", fmt.Errorf("mushroom.Parse(%q): %w", facadeURL, err)
+	}
+	category := facade.HandlerCategory()
+	if category == "" {
+		category = config.DefaultCategory
+	}
+
+	var ind config.IndependentHandler
+	handler, err := tp.Handler(facade.HandlerLink().AsDereference().String())
+	if err != nil {
+		if category != config.ServiceManagerCategory {
+			return message.Endpoint{}, "", fmt.Errorf("topology.Handler(%q): %w", facadeURL, err)
+		}
+		service, svcErr := tp.Service(facade.As(mushroom.SERVICE).AsDereference().String())
+		if svcErr != nil {
+			return message.Endpoint{}, "", fmt.Errorf("topology.Service(%q): %w", facadeURL, svcErr)
+		}
+		endpoint, epErr := ManagerEndpointForService(service)
+		if epErr != nil {
+			return message.Endpoint{}, "", epErr
+		}
+		ind = config.IndependentHandler{
+			Type:     config.SyncReplierType,
+			Category: config.ServiceManagerCategory,
+			Endpoint: endpoint,
+		}
+	} else {
+		var ok bool
+		ind, ok = handler.AsIndependentHandler()
+		if !ok {
+			return message.Endpoint{}, "", fmt.Errorf("facade %q is not an independent handler", facadeURL)
+		}
+	}
+
+	publicKey := ""
+	service, err := tp.Service(facade.As(mushroom.SERVICE).AsDereference().String())
+	if err == nil && service.Parameters != nil {
+		if pk, ok := service.Parameters[ManagerPublicKeyParam].(string); ok {
+			publicKey = pk
+		}
+	}
+	return ind.Endpoint, publicKey, nil
+}
+
 func (m *NodeHandshake) connectManager(contextURL string, depStatus *ServiceStatus) error {
+	if err := m.refreshUndefinedManager(depStatus); err != nil {
+		return err
+	}
 	status := depStatus.managerCon.status.Get()
 
+	if status == STATUS_MANAGER_UNDEFINED {
+		return nil
+	}
 	if status == STATUS_MANAGER_UNSET || status == STATUS_MANAGER_NO_WHITELIST {
 		err := m.whitelistCaller(contextURL, depStatus)
 		if err != nil {
@@ -2160,7 +2399,8 @@ func (m *NodeHandshake) clearDisconnectedServiceStatus(contextURL string, depSta
 func (m *NodeHandshake) handshakeDep(contextURL string, depStatus *ServiceStatus) {
 	preStatus := depStatus.managerCon.status.Get()
 
-	// first we ensure the manager is connected
+	// first we ensure the manager is connected.
+	// An undefined manager is resolved inside connectManager.
 	if err := m.connectManager(contextURL, depStatus); err != nil {
 		if m.logger != nil {
 			m.logger.Error("connectManager", "contextURL", contextURL, "error", err)
