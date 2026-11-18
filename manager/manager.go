@@ -390,8 +390,22 @@ func (m *Manager) StopService(serviceURL string) error {
 		if err != nil {
 			return err
 		}
-		if err := stopRemoteService(m.topology, serviceURL, m.curveSecretKey, m.getHmacSecret(serviceURL)); err != nil {
-			return fmt.Errorf("stopRemoteService(%q): %w", serviceURL, err)
+		if service.Type != config.IndependentType && m.NodeHandshake != nil {
+			for contextURL := range m.NodeHandshake.topologyContexts {
+				dep := m.NodeHandshake.topologyContexts.getDep(contextURL, serviceURL)
+				if dep == nil {
+					continue
+				}
+				if dep.managerCon != nil && dep.managerCon.client != nil {
+					node := dep.managerCon.client
+					node.Timeout(probeTimeout(dep.protocol))
+					node.Attempt(2)
+					if err := node.StopService(serviceURL); err != nil {
+						return fmt.Errorf("managerCon.StopService(%q): %w", serviceURL, err)
+					}
+				}
+				break
+			}
 		}
 		if !service.IsInproc() {
 			return m.topology.StopService(serviceURL)

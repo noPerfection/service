@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/noPerfection/datatype"
-	"github.com/noPerfection/protocol/client"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/topology"
@@ -15,30 +14,6 @@ import (
 )
 
 const ipcManagerProbeTimeout = 100 * time.Millisecond
-
-func newServiceManagerClient(service config.Service, secretKey, hmacSecret string) (*topology.Client, error) {
-	endpoint, err := ManagerEndpointForService(service)
-	if err != nil {
-		return nil, fmt.Errorf("manager endpoint for %q: %w", service.Name, err)
-	}
-
-	socket, err := client.New(endpoint.Id, endpoint.Port, client.SyncReplierType)
-	if err != nil {
-		return nil, fmt.Errorf("client.New: %w", err)
-	}
-	node := &topology.Client{Socket: socket}
-	if service.Parameters != nil {
-		if pubKey, ok := service.Parameters[ManagerPublicKeyParam].(string); ok && pubKey != "" {
-			node.Socket.Allow(pubKey)
-		}
-	}
-	node.Socket.Secure(secretKey)
-	if hmacSecret != "" {
-		_ = node.Socket.Whitelist(message.Any, hmacSecret)
-	}
-
-	return node, nil
-}
 
 func probeTimeout(protocol string) time.Duration {
 	// For IPC or Inproc manager handlers, use a shorter timeout.
@@ -118,25 +93,4 @@ func probeServiceRunning(node *topology.Client, serviceURL mushroom.TopologyURL,
 		return false, fmt.Errorf("reply.Message: %s", msg)
 	}
 	return true, nil
-}
-
-func stopRemoteService(tp *topology.Client, serviceURL, secretKey, hmacSecret string) error {
-	service, err := tp.Service(serviceURL)
-	if err != nil {
-		return err
-	}
-	if service.Type == config.IndependentType {
-		return nil
-	}
-
-	node, err := newServiceManagerClient(service, secretKey, hmacSecret)
-	if err != nil {
-		return err
-	}
-	defer node.Close()
-
-	node.Timeout(managerProbeTimeout(service))
-	node.Attempt(2)
-
-	return node.StopService(service.Name)
 }

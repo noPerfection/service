@@ -580,6 +580,17 @@ func TestManagerDelegatesInprocStartStop(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, running)
 
+	socket, err := protocolClient.New(childManager.Id, childManager.Port, protocolClient.SyncReplierType)
+	require.NoError(t, err)
+	childURL, err := mushroom.Parse("*pkg:$?var=services[name:child]")
+	require.NoError(t, err)
+	_, err = manager.topologyContexts.newServiceStatus(manager.serviceURL, &ServiceStatus{
+		serviceURL: childURL,
+		protocol:   "inproc",
+		managerCon: &ManagerConnection{client: &topology.Client{Socket: socket}},
+	}, manager.topology)
+	require.NoError(t, err)
+
 	require.NoError(t, manager.StopService("child"))
 	require.True(t, childRecorder.stopped["child"])
 }
