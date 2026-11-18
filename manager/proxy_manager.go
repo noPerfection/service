@@ -322,22 +322,8 @@ func (m *ProxyManager) StopService(serviceName string) error {
 	if err != nil {
 		return err
 	}
-	if service.Type != topologyConfig.IndependentType && m.NodeHandshake != nil {
-		for contextURL := range m.NodeHandshake.topologyContexts {
-			dep := m.NodeHandshake.topologyContexts.getDep(contextURL, serviceName)
-			if dep == nil {
-				continue
-			}
-			if dep.managerCon != nil && dep.managerCon.client != nil {
-				node := dep.managerCon.client
-				node.Timeout(probeTimeout(dep.protocol))
-				node.Attempt(2)
-				if err := node.StopService(serviceName); err != nil {
-					return fmt.Errorf("managerCon.StopService(%q): %w", serviceName, err)
-				}
-			}
-			break
-		}
+	if err := m.NodeHandshake.stopRemoteService(serviceName); err != nil {
+		return err
 	}
 	if !service.IsInproc() {
 		return m.topology.StopService(serviceName)

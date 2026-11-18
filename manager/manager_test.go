@@ -587,7 +587,10 @@ func TestManagerDelegatesInprocStartStop(t *testing.T) {
 	_, err = manager.topologyContexts.newServiceStatus(manager.serviceURL, &ServiceStatus{
 		serviceURL: childURL,
 		protocol:   "inproc",
-		managerCon: &ManagerConnection{client: &topology.Client{Socket: socket}},
+		managerCon: &ManagerConnection{
+			client: &topology.Client{Socket: socket},
+			status: NewConnectionStatus(STATUS_MANAGER_SECURED),
+		},
 	}, manager.topology)
 	require.NoError(t, err)
 

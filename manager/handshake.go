@@ -77,6 +77,59 @@ type outboundSecureItem struct {
 	EndpointPort string `json:"endpoint-port,omitempty"`
 }
 
+// stopRemoteService stops serviceURL through a handshaked manager connection.
+// A secured connection with a client is told to stop. After the contexts are
+// scanned, a service that was not stopped returns permission denied or a
+// security-not-established error.
+func (m *NodeHandshake) stopRemoteService(serviceURL string) error {
+	if m == nil {
+		return fmt.Errorf("service %q was not stopped: security not yet established", serviceURL)
+	}
+
+	stopped := false
+	var blocked error
+	for contextURL := range m.topologyContexts {
+		dep := m.topologyContexts.getDep(contextURL, serviceURL)
+		if dep == nil || dep.managerCon == nil {
+			continue
+		}
+		switch dep.managerCon.status.Get() {
+		case STATUS_MANAGER_SECURED:
+			if dep.managerCon.client == nil {
+				if blocked == nil {
+					blocked = fmt.Errorf("service %q was not stopped: security not yet established", serviceURL)
+				}
+				continue
+			}
+			node := dep.managerCon.client
+			node.Timeout(probeTimeout(dep.protocol))
+			node.Attempt(2)
+			if err := node.StopService(serviceURL); err != nil {
+				return fmt.Errorf("managerCon.StopService(%q): %w", serviceURL, err)
+			}
+			stopped = true
+		case STATUS_MANAGER_NOT_AUTH:
+			blocked = fmt.Errorf("service %q was not stopped: %w", serviceURL, message.ErrNoCurveKey)
+		case STATUS_MANAGER_NO_WHITELIST:
+			blocked = fmt.Errorf("service %q was not stopped: %w", serviceURL, message.ErrAccessDenied)
+		default:
+			if blocked == nil {
+				blocked = fmt.Errorf("service %q was not stopped: security not yet established", serviceURL)
+			}
+		}
+		if stopped {
+			break
+		}
+	}
+	if !stopped {
+		if blocked != nil {
+			return blocked
+		}
+		return fmt.Errorf("service %q was not stopped: security not yet established", serviceURL)
+	}
+	return nil
+}
+
 // errDepManagerNotConnected means the dependency's manager is not connected yet.
 var errDepManagerNotConnected = errors.New("dependency manager is not connected")
 
