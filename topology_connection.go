@@ -12,6 +12,8 @@ import (
 	"github.com/noPerfection/topology/config"
 )
 
+const TopologyParamFilepath = "filepath"
+
 // TopologyConnection keeps all necessary parameters of the topology connection service.
 // Topology is its own noPerfection handler. Call handler directly when handler not started.
 // Otherwise, use topologyClient to call topology, so it avoids the data race.
@@ -77,9 +79,9 @@ func (topologyConnection *TopologyConnection) setupTopologyConnection() error {
 		if topologyConnection.topologyConfigPath != "" {
 			configPath = topologyConnection.topologyConfigPath
 		}
-		h, err := newTopologyHandler(configPath)
+		h, err := topology.NewHandler(configPath, substratesForTopology()...)
 		if err != nil {
-			return fmt.Errorf("newTopologyHandler: %w", err)
+			return fmt.Errorf("topology.NewHandler: %w", err)
 		}
 		topologyConnection.topologyHandler = h
 	}

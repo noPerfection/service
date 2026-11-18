@@ -6,6 +6,7 @@ import (
 	"github.com/noPerfection/datatype"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
+	"github.com/noPerfection/topology"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,7 +14,7 @@ func writeInprocExtensionTopology(t *testing.T, services ...Config) string {
 	t.Helper()
 
 	path := testConfigPath(t)
-	handler, err := newTopologyHandler(path)
+	handler, err := topology.NewHandler(path, substratesForTopology()...)
 	require.NoError(t, err)
 	for _, service := range services {
 		_, err = handler.AddService(service)

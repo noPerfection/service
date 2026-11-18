@@ -5,7 +5,6 @@ import (
 
 	"github.com/ahmetson/mushroom"
 	osSubstrate "github.com/noPerfection/os/substrate"
-	"github.com/noPerfection/topology"
 )
 
 var builtinSubstrates []mushroom.Substrate
@@ -26,10 +25,4 @@ func substratesForTopology(extra ...mushroom.Substrate) []mushroom.Substrate {
 	all = append(all, osSubstrate.New())
 	all = append(all, extra...)
 	return all
-}
-
-const TopologyParamFilepath = "filepath"
-
-func newTopologyHandler(configPath string, extra ...mushroom.Substrate) (*topology.Handler, error) {
-	return topology.NewHandler(configPath, substratesForTopology(extra...)...)
 }

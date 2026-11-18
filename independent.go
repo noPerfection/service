@@ -285,7 +285,7 @@ func (independent *Independent) addTopologyHandlersToHandlers() error {
 
 		handler, err := newHandler(configured.Type)
 		if err != nil {
-			return fmt.Errorf("newTopologyHandler('%s'): %w", configured.Category, err)
+			return fmt.Errorf("newHandler('%s'): %w", configured.Category, err)
 		}
 		handler.SetEndpoint(configured.Endpoint)
 		if err := independent.Setup.SetHandler(configured.Category, handler); err != nil {
