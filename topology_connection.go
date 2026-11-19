@@ -68,12 +68,14 @@ func (topologyConnection *TopologyConnection) topology() topology.TopologyInterf
 	return topologyConnection.topologyHandler
 }
 
-// setupTopologyConnection starts topology handler if not started and sets the client.
-func (topologyConnection *TopologyConnection) setupTopologyConnection() error {
+// setupTopologyConnection starts the topology handler when it is down and sets the client.
+// The bool is true when this call created the handler and therefore owns it.
+func (topologyConnection *TopologyConnection) setupTopologyConnection() (bool, error) {
 	running, err := topologyConnection.isTopologyHandlerRunning()
 	if err != nil {
-		return fmt.Errorf("isTopologyHandlerRunning: %w", err)
+		return false, fmt.Errorf("isTopologyHandlerRunning: %w", err)
 	}
+	owned := false
 	if !running {
 		configPath := DefaultConfigPath
 		if topologyConnection.topologyConfigPath != "" {
@@ -81,22 +83,22 @@ func (topologyConnection *TopologyConnection) setupTopologyConnection() error {
 		}
 		h, err := topology.NewHandler(configPath, substratesForTopology()...)
 		if err != nil {
-			return fmt.Errorf("topology.NewHandler: %w", err)
+			return false, fmt.Errorf("topology.NewHandler: %w", err)
 		}
 		topologyConnection.topologyHandler = h
+		owned = true
 	}
 
 	if topologyConnection.topologyHandler != nil {
 		if err := topologyConnection.topologyHandler.Start(); err != nil {
-			return fmt.Errorf("topologyHandler.Start(): %w", err)
+			return false, fmt.Errorf("topologyHandler.Start(): %w", err)
 		}
 	}
 	if err := topologyConnection.ensureTopologyClient(); err != nil {
-		return fmt.Errorf("ensureTopologyClient: %w", err)
-
+		return false, fmt.Errorf("ensureTopologyClient: %w", err)
 	}
 
-	return nil
+	return owned, nil
 }
 
 func (topologyConnection *TopologyConnection) isTopologyHandlerRunning() (bool, error) {
@@ -169,7 +171,7 @@ func (topologyConnection *TopologyConnection) resolveTopologyHandler(url string)
 		return nil, epErr
 	}
 	return config.IndependentHandler{
-		Type:     config.SyncReplierType,
+		Type:     config.ReplierType,
 		Category: config.ServiceManagerCategory,
 		Endpoint: endpoint,
 	}, nil

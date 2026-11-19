@@ -572,10 +572,9 @@ func dynamicAllowsCurve(domain, clientKey string) bool {
 			if zapVerbose() {
 				log.Printf("ZAP: invalid handler url domain=%q: %v\n", domain, err)
 			}
-		} else {
-			domainTopologyURLs[domain] = handlerURL
+			return false
 		}
-		return false
+		domainTopologyURLs[domain] = handlerURL
 	}
 
 	category := handlerURL.HandlerCategory()

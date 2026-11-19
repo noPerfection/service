@@ -69,6 +69,13 @@ func getPublicKeyFromConfig(inboundURL string, tp *topology.Client) (string, err
 	}
 	serviceURL := u.As(mushroom.SERVICE).AsDereference().String()
 	if tp != nil {
+		// A loaded service already carries its manager public key. Reloading here
+		// re-spores ara links while the caller still holds the manager connection.
+		if service, err := tp.Service(serviceURL); err == nil && service.Parameters != nil {
+			if pubKey, ok := service.Parameters[ManagerPublicKeyParam].(string); ok && pubKey != "" {
+				return pubKey, nil
+			}
+		}
 		if err := tp.Reload(); err != nil {
 			return "", fmt.Errorf("topology.Reload: %w", err)
 		}

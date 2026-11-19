@@ -45,6 +45,7 @@ type ManagerInterface interface {
 	selfService() (config.Service, error)
 	PublicKey() string
 	IsServiceRunning(serviceURL string, attempts ...int) (bool, error)
+	Running() bool
 }
 
 // The NodeHandshake keeps all necessary parameters of the service.
@@ -907,6 +908,9 @@ func (m *NodeHandshake) syncOutboundsInConfig(sourceURL, targetURL mushroom.Topo
 		return fmt.Errorf("topology is nil")
 	}
 
+	// An ara source names this service. Resolve it to this process's topology URL
+	// so the handler is read and written in the local file.
+	sourceURL = canonicalTopologyURL(tp, sourceURL)
 	handlerURL := sourceURL.HandlerLink().AsDereference().String()
 	record, err := tp.Handler(handlerURL)
 	if err != nil {
@@ -957,6 +961,11 @@ func (m *NodeHandshake) secureOneOutbound(contextURL, callerURL mushroom.Topolog
 		return "", fmt.Errorf("mushroom.Parse(target-url %q): %w", item.TargetURL, err)
 	}
 
+	tp := m.managerSelf.getTopologyClient()
+	// The source may be an ara link for this same service. Resolve it to the
+	// local topology URL before comparing.
+	sourceURL = canonicalTopologyURL(tp, sourceURL)
+
 	// route of outbound should be in this service,
 	// while dep is some other connection
 	if !sourceURL.Equal(m.serviceURL, mushroom.SERVICE) {
@@ -967,9 +976,7 @@ func (m *NodeHandshake) secureOneOutbound(contextURL, callerURL mushroom.Topolog
 		return "", fmt.Errorf(`depURL("%s").Equal(callerURL: "%s")? false`, targetURL, callerURL)
 	}
 
-	tp := m.managerSelf.getTopologyClient()
 	routeKey := canonicalTopologyURL(tp, targetURL).String()
-	sourceURL = canonicalTopologyURL(tp, sourceURL)
 	targetURL = canonicalTopologyURL(tp, targetURL)
 
 	var depStatus *ServiceStatus
@@ -1084,7 +1091,7 @@ func (m *NodeHandshake) setManagerClient(depStatus *ServiceStatus) error {
 	socket, err := protocolClient.New(
 		depManagerEndpoint.Id,
 		depManagerEndpoint.Port,
-		protocolClient.SyncReplierType,
+		protocolClient.ReplierType,
 	)
 	if err != nil {
 		return fmt.Errorf("client.New: %w", err)
@@ -1481,7 +1488,7 @@ func facadeEndpointAndPublicKey(tp topology.TopologyInterface, facadeURL string)
 			return message.Endpoint{}, "", epErr
 		}
 		ind = config.IndependentHandler{
-			Type:     config.SyncReplierType,
+			Type:     config.ReplierType,
 			Category: config.ServiceManagerCategory,
 			Endpoint: endpoint,
 		}

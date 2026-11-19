@@ -168,6 +168,7 @@ func (proxy *Proxy) ensureServiceManager() error {
 	}
 
 	if proxy.manager != nil && proxy.manager.ServiceName() == serviceConfig.Name {
+		proxy.manager.SetEndpoint(managerEndpoint)
 		proxy.manager.SetHandshakeInterval(proxy.pendingHandshakeInterval)
 		proxy.manager.SetHandshakeRequestTimeout(proxy.pendingHandshakeRequestTimeout)
 		return nil
@@ -209,6 +210,7 @@ func (proxy *Proxy) Start() error {
 	var npacAnyContextPushed bool
 	var notAddedLinks []string
 	var missingLinks []string
+	var ownsTopology bool
 
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
@@ -218,7 +220,8 @@ func (proxy *Proxy) Start() error {
 		err = fmt.Errorf("zap.Start: %w", err)
 		goto errOccurred
 	}
-	if err = proxy.TopologyConnection.setupTopologyConnection(); err != nil {
+	ownsTopology, err = proxy.TopologyConnection.setupTopologyConnection()
+	if err != nil {
 		err = fmt.Errorf("setupTopologyConnection: %w", err)
 		goto errOccurred
 	}
@@ -310,6 +313,15 @@ func (proxy *Proxy) Start() error {
 	if err = proxy.manager.Start(notAddedLinks); err != nil {
 		err = fmt.Errorf("proxy.manager.Start: %w", err)
 		goto errOccurred
+	}
+	// After manager.Start. ProxyManager.Start assigns NodeHandshake there, because
+	// NewHandshake needs the manager handler URL from topology.GetLink. The ara
+	// substrate on this topology handler keeps that handshake.
+	if ownsTopology {
+		if err = proxy.TopologyConnection.topologyHandler.AddSubstrate(proxy.manager.GetSubstrate()); err != nil {
+			err = fmt.Errorf("topologyHandler.AddSubstrate: %w", err)
+			goto errOccurred
+		}
 	}
 
 	if err = proxy.manager.NpacPushAnyContext(proxy.Start); err != nil {

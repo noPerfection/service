@@ -224,11 +224,15 @@ func (ext *Extension) ensureServiceManager() error {
 		}
 	}
 
-	m, err := manager.New(ext.mushroomURL, managerEndpoint, secretKey)
-	if err != nil {
-		return fmt.Errorf("manager.New: %w", err)
+	if ext.manager == nil {
+		m, err := manager.New(ext.mushroomURL, managerEndpoint, secretKey)
+		if err != nil {
+			return fmt.Errorf("manager.New: %w", err)
+		}
+		ext.manager = m
+	} else {
+		ext.manager.SetEndpoint(managerEndpoint)
 	}
-	ext.manager = m
 	if err := ext.manager.SetLogger(ext.logger); err != nil {
 		return fmt.Errorf("manager.SetLogger: %w", err)
 	}
@@ -292,6 +296,7 @@ func (ext *Extension) Start() error {
 	var npacAnyContextPushed bool
 	var notAddedLinks []string
 	var missingLinks []string
+	var ownsTopology bool
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
 		goto errOccurred
@@ -300,7 +305,8 @@ func (ext *Extension) Start() error {
 		err = fmt.Errorf("zap.Start: %w", err)
 		goto errOccurred
 	}
-	if err = ext.TopologyConnection.setupTopologyConnection(); err != nil {
+	ownsTopology, err = ext.TopologyConnection.setupTopologyConnection()
+	if err != nil {
 		err = fmt.Errorf("setupTopologyConnection: %w", err)
 		goto errOccurred
 	}
@@ -360,6 +366,12 @@ func (ext *Extension) Start() error {
 	if err = ext.ensureServiceManager(); err != nil {
 		err = fmt.Errorf("ensureServiceManager: %w", err)
 		goto errOccurred
+	}
+	if ownsTopology {
+		if err = ext.TopologyConnection.topologyHandler.AddSubstrate(ext.manager.GetSubstrate()); err != nil {
+			err = fmt.Errorf("topologyHandler.AddSubstrate: %w", err)
+			goto errOccurred
+		}
 	}
 
 	if err = ext.TopologyConfig.addCommandDeps(ext.topology()); err != nil {

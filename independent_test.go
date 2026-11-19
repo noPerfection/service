@@ -324,7 +324,7 @@ func TestEnsureServiceManagerUsesExistingManagerFromTopology(t *testing.T) {
 	serviceConfig, err := independent.topologyHandler.Service("custom-service")
 	require.NoError(t, err)
 	managerHandler := requireServiceHandler(t, serviceConfig, ServiceManagerCategory)
-	require.Equal(t, topologyConfig.SyncReplierType, managerHandler.Type)
+	require.Equal(t, topologyConfig.ReplierType, managerHandler.Type)
 	require.Equal(t, DefaultServiceManagerEndpoint, managerHandler.Endpoint)
 	require.Equal(t, DefaultServiceManagerEndpoint, independent.manager.Endpoint())
 }
@@ -1369,7 +1369,8 @@ func Test004ServiceStartKeepsProxyPublicKeys(t *testing.T) {
 	require.NoError(t, independent.SetServiceConfig(bareProxy("default-name-proxy")))
 	require.NoError(t, independent.SetServiceConfig(upper))
 
-	require.NoError(t, independent.setupTopologyConnection())
+	_, err = independent.setupTopologyConnection()
+	require.NoError(t, err)
 	_, err = independent.addServiceConfigs(independent.topology())
 	require.NoError(t, err)
 

@@ -23,6 +23,7 @@ const (
 	IsServiceRunning          = topology.IsServiceRunning
 	StartService              = topology.StartService
 	StopService               = topology.StopService
+	Service                   = topology.Service
 	Services                  = topology.Services
 	InprocTopologyServiceName = "inproc-topology"
 
@@ -90,7 +91,7 @@ func DefaultManagerHandlerForService(service config.Service) (config.Handler, er
 		return nil, err
 	}
 	return config.IndependentHandler{
-		Type:     config.SyncReplierType,
+		Type:     config.ReplierType,
 		Category: config.ServiceManagerCategory,
 		Endpoint: endpoint,
 	}, nil
@@ -196,6 +197,7 @@ func managerWhitelistCommands() []string {
 		IsServiceRunning,
 		StartService,
 		StopService,
+		Service,
 		Services,
 		EvaluateStatus,
 		SecureOutbounds,
@@ -489,6 +491,21 @@ func (m *Manager) onStopService(req message.RequestInterface) message.ReplyInter
 	return req.Ok(datatype.New())
 }
 
+func (m *Manager) onService(req message.RequestInterface) message.ReplyInterface {
+	if m.topology == nil {
+		return req.Fail("topology is nil")
+	}
+	serviceName, err := req.RouteParameters().StringValue("service")
+	if err != nil {
+		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('service'): %v", err))
+	}
+	record, err := m.topology.Service(serviceName)
+	if err != nil {
+		return req.Fail(fmt.Sprintf("topology.Service(%q): %v", serviceName, err))
+	}
+	return req.Ok(datatype.New().Set("service", record))
+}
+
 func (m *Manager) onServices(req message.RequestInterface) message.ReplyInterface {
 	if m.topology == nil {
 		return req.Fail("topology is nil")
@@ -619,6 +636,9 @@ func (m *Manager) Start(notAddedLinks []string) error {
 	}
 	if err := m.Interface.Route(StopService, m.onStopService); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, StopService, err)
+	}
+	if err := m.Interface.Route(Service, m.onService); err != nil {
+		return fmt.Errorf(`handler.Route("%s"): %w`, Service, err)
 	}
 	if err := m.Interface.Route(Services, m.onServices); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, Services, err)

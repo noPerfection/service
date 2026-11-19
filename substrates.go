@@ -9,6 +9,15 @@ import (
 
 var builtinSubstrates []mushroom.Substrate
 
+func IsBuiltinSubstrate(substrateURL string) bool {
+	for _, s := range builtinSubstrates {
+		if s.MushroomURL() == substrateURL {
+			return true
+		}
+	}
+	return false
+}
+
 // RegisterBuiltinSubstrate registers a substrate used when loading topology config.
 // Built-in substrates live in the service package, not topology.
 func RegisterBuiltinSubstrate(substrate mushroom.Substrate) error {

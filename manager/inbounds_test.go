@@ -56,6 +56,7 @@ func (h *testRouteInboundsHost) PublicKey() string { return "" }
 func (h *testRouteInboundsHost) IsServiceRunning(string, ...int) (bool, error) {
 	return false, nil
 }
+func (h *testRouteInboundsHost) Running() bool { return false }
 
 func TestGetRouteInboundsIncludesInprocManagerExtensionEdges(t *testing.T) {
 	helloWorldName := testEndpointID(t, "hello-world")

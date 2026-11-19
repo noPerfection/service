@@ -244,11 +244,15 @@ func (independent *Independent) ensureServiceManager() error {
 		}
 	}
 
-	m, err := manager.New(independent.mushroomURL, managerEndpoint, secretKey)
-	if err != nil {
-		return fmt.Errorf("manager.New: %w", err)
+	if independent.manager == nil {
+		m, err := manager.New(independent.mushroomURL, managerEndpoint, secretKey)
+		if err != nil {
+			return fmt.Errorf("manager.New: %w", err)
+		}
+		independent.manager = m
+	} else {
+		independent.manager.SetEndpoint(managerEndpoint)
 	}
-	independent.manager = m
 	if err := independent.manager.SetLogger(independent.logger); err != nil {
 		return fmt.Errorf("manager.SetLogger: %w", err)
 	}
@@ -313,6 +317,7 @@ func (independent *Independent) Start() error {
 	var handlersStarted bool
 	var notAddedLinks []string
 	var missingLinks []string
+	var ownsTopology bool
 
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
@@ -324,7 +329,8 @@ func (independent *Independent) Start() error {
 		goto errOccurred
 	}
 
-	if err = independent.setupTopologyConnection(); err != nil {
+	ownsTopology, err = independent.setupTopologyConnection()
+	if err != nil {
 		err = fmt.Errorf("setupTopologyConnection: %w", err)
 		goto errOccurred
 	}
@@ -385,6 +391,12 @@ func (independent *Independent) Start() error {
 	if err = independent.ensureServiceManager(); err != nil {
 		err = fmt.Errorf("ensureServiceManager: %w", err)
 		goto errOccurred
+	}
+	if ownsTopology {
+		if err = independent.TopologyConnection.topologyHandler.AddSubstrate(independent.manager.GetSubstrate()); err != nil {
+			err = fmt.Errorf("topologyHandler.AddSubstrate: %w", err)
+			goto errOccurred
+		}
 	}
 
 	if err = independent.TopologyConfig.addCommandDeps(independent.topology()); err != nil {

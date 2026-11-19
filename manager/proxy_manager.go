@@ -138,6 +138,7 @@ func proxyManagerWhitelistCommands() []string {
 		IsServiceRunning,
 		StartService,
 		StopService,
+		Service,
 		Services,
 		handlers.SetProxyHandlerCommand,
 		handlers.IsProxyHandlerExistCommand,
@@ -251,7 +252,7 @@ func (m *ProxyManager) getHmacSecret(serviceURL string) string {
 
 // For now, lets just return manager.running.
 func (m *ProxyManager) IsServiceRunning(serviceURL string, attempts ...int) (bool, error) {
-	if serviceURL == m.serviceName {
+	if serviceURL == m.serviceName || strings.Contains(serviceURL, "services[name:"+m.serviceName+"]") {
 		return m.running, nil
 	}
 
@@ -400,6 +401,21 @@ func (m *ProxyManager) onStopService(req message.RequestInterface) message.Reply
 	}
 
 	return req.Ok(datatype.New())
+}
+
+func (m *ProxyManager) onService(req message.RequestInterface) message.ReplyInterface {
+	if m.topology == nil {
+		return req.Fail("topology is nil")
+	}
+	serviceName, err := req.RouteParameters().StringValue("service")
+	if err != nil {
+		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('service'): %v", err))
+	}
+	record, err := m.topology.Service(serviceName)
+	if err != nil {
+		return req.Fail(fmt.Sprintf("topology.Service(%q): %v", serviceName, err))
+	}
+	return req.Ok(datatype.New().Set("service", record))
 }
 
 func (m *ProxyManager) onServices(req message.RequestInterface) message.ReplyInterface {
@@ -830,6 +846,11 @@ func (m *ProxyManager) Start(notAddedLinks []string) error {
 	if !m.Interface.IsRouteExist(StopService) {
 		if err := m.Interface.Route(StopService, m.onStopService); err != nil {
 			return fmt.Errorf(`handler.Route("%s"): %w`, StopService, err)
+		}
+	}
+	if !m.Interface.IsRouteExist(Service) {
+		if err := m.Interface.Route(Service, m.onService); err != nil {
+			return fmt.Errorf(`handler.Route("%s"): %w`, Service, err)
 		}
 	}
 	if !m.Interface.IsRouteExist(Services) {

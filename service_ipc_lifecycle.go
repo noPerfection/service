@@ -3,8 +3,10 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/noPerfection/protocol/message"
+	"github.com/noPerfection/service/manager"
 	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/topology"
 	"github.com/noPerfection/topology/config"
@@ -63,6 +65,10 @@ func (lifecycle *ipcLifecycle) stopIpcDepsFor(serviceConfig config.Service, stop
 func (lifecycle *ipcLifecycle) stopIpcService(url string, stoppedRefs map[string]struct{}) error {
 	if url == "" {
 		return fmt.Errorf("dep mushroom url is empty")
+	}
+	// An ara manager link is another service's manager, not an ipc child of this process.
+	if strings.Contains(url, manager.AraManagerSubstrateURL) {
+		return nil
 	}
 
 	link, err := lifecycle.topology.GetLink(url)

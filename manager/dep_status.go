@@ -2,6 +2,7 @@ package manager
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/noPerfection/protocol/message"
@@ -170,6 +171,12 @@ func (s *ServiceStatus) isHandshakeable(contextURL string, callerURL string) boo
 		return false
 	}
 
+	// A manager endpoint prepared in this context is connected by the background
+	// handshake. The spore returns until that status is secured.
+	if caller, err := mushroom.Parse(callerURL); err == nil && contextURLMatchesService(contextURL, caller) && s.managerCon != nil && s.managerCon.endpoint != (message.Endpoint{}) && s.managerCon.status.Get() != STATUS_MANAGER_SECURED {
+		return true
+	}
+
 	hasData := len(s.inbounds) > 0 || len(s.inboundCons) > 0 || len(s.outboundCons) > 0 ||
 		len(s.inboundEdges) > 0 || len(s.outboundEdges) > 0 || len(s.outbounds) > 0
 
@@ -312,6 +319,11 @@ func standardizeManagerLink(v any) (mushroom.TopologyURL, error) {
 // fullTopologyURL resolves short *pkg/$ links to topology GetLink full pkg:json//… URLs, keeping category/command.
 func fullTopologyURL(tp *topology.Client, u mushroom.TopologyURL) (mushroom.TopologyURL, error) {
 	if tp == nil {
+		return u, nil
+	}
+	// pkg:json//... already names its file. GetLink would rewrite that file onto
+	// this process's topology, which is a different file in another process.
+	if strings.Contains(u.String(), "pkg:json//") {
 		return u, nil
 	}
 	serviceRef := u.As(mushroom.SERVICE).AsDereference().String()
