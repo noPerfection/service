@@ -237,6 +237,10 @@ func validateServiceDeps(svc Service, topologyConnection *TopologyConnection, se
 			return fmt.Errorf("handler %q commands: %w", handler.Category, err)
 		}
 		for _, dep := range handler.CommandDeps {
+			// Handler-dep hops already use the * command. A command dep names one route.
+			if dep.Name == message.Any || dep.Name == "*" {
+				return fmt.Errorf("handler %q command dep %q: command dep can't be * command", handler.Category, dep.Name)
+			}
 			if !containsString(commands, dep.Name) {
 				return fmt.Errorf("handler %q command dep %q does not refer to a route", handler.Category, dep.Name)
 			}

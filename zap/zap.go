@@ -30,6 +30,7 @@ var (
 	zapAllowNet        = make(map[string][]*net.IPNet)
 	zapDenyNet         = make(map[string][]*net.IPNet)
 	zapUsers           = make(map[string]map[string]string)
+	zapCurve           sync.Mutex
 	zapPubkeys         = make(map[string]map[string]bool)
 	zapPubkeyRefs      = make(map[string]map[string]string)    // domain -> dereferenced allowed url -> pubkey
 	domainTopologyURLs = make(map[string]mushroom.TopologyURL) // cache of parsed domain topology URLs
@@ -459,6 +460,8 @@ func AuthDynamicAllow(domain string) {
 // When url is given, any existing pubkey for that allowed reference is removed
 // first, then the ref and pubkey entries are overwritten for the domain.
 func AuthCurveAdd(domain, pubkey string, url ...mushroom.TopologyURL) {
+	zapCurve.Lock()
+	defer zapCurve.Unlock()
 	if _, ok := zapPubkeys[domain]; !ok {
 		zapPubkeys[domain] = make(map[string]bool)
 	}
@@ -478,6 +481,8 @@ func AuthCurveAdd(domain, pubkey string, url ...mushroom.TopologyURL) {
 // AuthCurveRemove removes a CURVE client public key for a domain.
 // When url is given, the allowed reference entry is removed as well.
 func AuthCurveRemove(domain, pubkey string, url ...mushroom.TopologyURL) {
+	zapCurve.Lock()
+	defer zapCurve.Unlock()
 	p, ok := zapPubkeys[domain]
 	if !ok {
 		return

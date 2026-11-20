@@ -204,10 +204,7 @@ func getHandlerInbounds(m ManagerInterface, tp *topology.Client, serviceConfig c
 			if err != nil {
 				return nil, fmt.Errorf("mushroom.Parse(%q): %w", proxyLink, err)
 			}
-			lastProxyURL := proxyMushroomURL
-			if !proxyMushroomURL.IsRouteExist() {
-				lastProxyURL = proxyMushroomURL.NewRouteURL(cmd)
-			}
+			lastProxyURL := commandDepRoute(proxyMushroomURL, cmd)
 
 			routes[cmdRouteURL.String()] = appendUnique(routes[cmdRouteURL.String()], lastProxyURL.String())
 			if err := buildCommandProxyChain(tp, routes, proxies, cmd, handlerDep); err != nil {
@@ -355,8 +352,7 @@ func buildCommandProxyChain(tp *topology.Client, routes map[string][]string, pro
 		if err != nil {
 			return fmt.Errorf("proxy[%d] mushroom url: %w", i, err)
 		}
-		currMushroomURL = currMushroomURL.HandlerLink()
-		currURL := currMushroomURL.NewRouteURL(cmd)
+		currURL := commandDepRoute(currMushroomURL, cmd)
 
 		prevLink, err := tp.GetLink(proxies[i-1])
 		if err != nil {
@@ -366,7 +362,7 @@ func buildCommandProxyChain(tp *topology.Client, routes map[string][]string, pro
 		if err != nil {
 			return fmt.Errorf("mushroom.Parse(%q): %w", prevLink, err)
 		}
-		prevURL := prevMushroomURL.NewRouteURL(cmd)
+		prevURL := commandDepRoute(prevMushroomURL, cmd)
 
 		if _, exists := routes[currURL.String()]; !exists {
 			routes[currURL.String()] = []string{}
@@ -382,7 +378,7 @@ func buildCommandProxyChain(tp *topology.Client, routes map[string][]string, pro
 		if err != nil {
 			return fmt.Errorf("mushroom.Parse(%q): %w", firstLink, err)
 		}
-		firstURL := firstMushroomURL.NewRouteURL(cmd)
+		firstURL := commandDepRoute(firstMushroomURL, cmd)
 
 		lastHdProxy := handlerDep.Proxies[len(handlerDep.Proxies)-1]
 		lastHdLink, err := tp.GetLink(lastHdProxy)
@@ -401,6 +397,15 @@ func buildCommandProxyChain(tp *topology.Client, routes map[string][]string, pro
 		routes[firstURL.String()] = appendUnique(routes[firstURL.String()], lastHdURL.String())
 	}
 	return nil
+}
+
+// commandDepRoute keeps a command-dep proxy route URL's own command.
+// A service or handler link is bound to the host command that declared the dependency.
+func commandDepRoute(parsed mushroom.TopologyURL, cmd string) mushroom.TopologyURL {
+	if parsed.IsRouteExist() {
+		return parsed
+	}
+	return parsed.NewRouteURL(cmd)
 }
 
 func appendUnique(values []string, value string) []string {

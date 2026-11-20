@@ -196,8 +196,20 @@ var _ message.RequestInterface = (*ProxyRequest)(nil)
 var _ message.Packer = (*ProxySetup)(nil)
 
 // Proxy's Request functions
-func (request *ProxyRequest) Forward() (ProxyReply, error) {
-	if request.outboundURL == "" {
+// Forward sends the request to an outbound already listed on this proxy.
+// An optional mushroom URL chooses one of those outbounds for this call.
+// A symbolic URL (not a pkg: link) is a command name: the first listed outbound
+// whose command matches that name is used. A URL that is not in the list is rejected.
+func (request *ProxyRequest) Forward(outbound ...string) (ProxyReply, error) {
+	explicitTarget := len(outbound) > 0 && outbound[0] != ""
+	if explicitTarget {
+		proxifiedHandler, outboundURL, err := request.handlersSetup.resolveForwardTarget(request.proxifiedHandler, outbound[0])
+		if err != nil {
+			return ProxyReply{}, err
+		}
+		request.proxifiedHandler = proxifiedHandler
+		request.outboundURL = outboundURL
+	} else if request.outboundURL == "" {
 		proxifiedHandler, outboundURL, err := request.handlersSetup.defaultOutbound()
 		if err != nil {
 			return ProxyReply{}, err
@@ -219,6 +231,10 @@ func (request *ProxyRequest) Forward() (ProxyReply, error) {
 	}
 	if command := commandFromOutboundURL(request.outboundURL); command != "" {
 		request.Command = command
+	} else if !explicitTarget {
+		if command := configuredCommandForOutbound(proxified, request.outboundURL); command != "" {
+			request.Command = command
+		}
 	}
 
 	switch c := client.(type) {
@@ -262,6 +278,18 @@ func commandFromOutboundURL(outboundURL string) string {
 		return ""
 	}
 	return parsed.AdditionalProps["command"]
+}
+
+func configuredCommandForOutbound(proxified *ProxifiedHandler, outboundURL string) string {
+	if proxified == nil {
+		return ""
+	}
+	for command, url := range proxified.proxyConfig.Forward {
+		if url == outboundURL {
+			return command
+		}
+	}
+	return ""
 }
 
 func proxyReplyFromReply(reply message.ReplyInterface) (ProxyReply, error) {
@@ -794,6 +822,14 @@ func (setup *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface
 			return req.Fail(fmt.Sprintf("ensureProxifiedOutboundClient(%q): %v", outboundURL, err))
 		}
 		proxified.proxyConfig.SetOutbound(outboundURL.String())
+		if inboundURL.AdditionalProps != nil {
+			if cmd := inboundURL.AdditionalProps["command"]; cmd != "" {
+				if proxified.proxyConfig.Forward == nil {
+					proxified.proxyConfig.Forward = make(map[string]string)
+				}
+				proxified.proxyConfig.Forward[cmd] = outboundURL.String()
+			}
+		}
 		routePublicKey = proxified.handlerPublicKey
 	} else if outboundServiceConfig.Type == topologyConfig.ExtensionType {
 		controlTimeout := controlTimeoutFromParams(req.RouteParameters(), time.Second)
@@ -1062,6 +1098,9 @@ func (setup *ProxySetup) onSetProxyHandler(req message.RequestInterface) message
 	handler.SetMushroomURL(mushroomURL.String())
 
 	proxified.handler = handler
+	if commands := categoryRouteCommands(proxified); len(commands) > 0 {
+		proxyConfig.Routes = commands
+	}
 	proxified.proxyConfig = proxyConfig
 	proxified.wasStarted = false
 	proxified.outboundClients, err = setup.newOutboundClients(proxyConfig)
@@ -1071,6 +1110,18 @@ func (setup *ProxySetup) onSetProxyHandler(req message.RequestInterface) message
 	proxified.running = false
 
 	return req.Ok(datatype.New())
+}
+
+func categoryRouteCommands(proxified *ProxifiedHandler) []string {
+	if proxified == nil || len(proxified.routes) == 0 {
+		return nil
+	}
+	commands := make([]string, 0, len(proxified.routes))
+	for command := range proxified.routes {
+		commands = append(commands, command)
+	}
+	sort.Strings(commands)
+	return commands
 }
 
 func validateProxyHandlerOutbounds(proxyConfig topologyConfig.ProxyHandler) error {
@@ -1308,24 +1359,93 @@ func (setup *ProxySetup) defaultOutbound() (string, string, error) {
 	return proxified.proxyConfig.Category, proxified.proxyConfig.Outbounds[0], nil
 }
 
-func (setup *ProxySetup) resolveOutboundRef(ref string) (string, string, error) {
-	if ref == "" {
-		return "", "", fmt.Errorf("outbound ref is empty")
-	}
-
-	for _, category := range setup.sortedProxifiedCategories() {
-		proxified := setup.handlers[Category(category)]
-		if proxified == nil {
-			continue
+func (setup *ProxySetup) resolveForwardTarget(category, ref string) (string, string, error) {
+	parsed, err := mushroom.Parse(ref)
+	if err != nil {
+		// A plain command name is not a mushroom link. Match it against outbound command tags.
+		if !strings.Contains(ref, "pkg:") {
+			return setup.outboundForCommand(category, ref)
 		}
+		return "", "", fmt.Errorf("mushroom.Parse('%s'): %w", ref, err)
+	}
+	if !parsed.URL {
+		return setup.outboundForCommand(category, parsed.String())
+	}
+	return setup.resolveOutboundRef(category, ref)
+}
+
+func (setup *ProxySetup) outboundForCommand(category, command string) (string, string, error) {
+	for _, proxified := range setup.proxifiedHandlers(category) {
 		for _, outboundURL := range proxified.proxyConfig.Outbounds {
-			if outboundURL == ref {
+			if commandFromOutboundURL(outboundURL) == command {
 				return proxified.proxyConfig.Category, outboundURL, nil
 			}
 		}
 	}
+	return "", "", fmt.Errorf("no outbound for command %q", command)
+}
 
-	return "", "", fmt.Errorf("outbound %q not found", ref)
+func (setup *ProxySetup) proxifiedHandlers(category string) []*ProxifiedHandler {
+	if category != "" {
+		proxified := setup.handlers[Category(category)]
+		if proxified == nil {
+			return nil
+		}
+		return []*ProxifiedHandler{proxified}
+	}
+	handlers := make([]*ProxifiedHandler, 0, len(setup.handlers))
+	for _, name := range setup.sortedProxifiedCategories() {
+		if proxified := setup.handlers[Category(name)]; proxified != nil {
+			handlers = append(handlers, proxified)
+		}
+	}
+	return handlers
+}
+
+func (setup *ProxySetup) resolveOutboundRef(category, ref string) (string, string, error) {
+	if ref == "" {
+		return "", "", fmt.Errorf("outbound ref is empty")
+	}
+
+	serviceName, serviceLevel := outboundServiceName(ref)
+	var serviceHandler string
+	var serviceOutbound string
+	for _, proxified := range setup.proxifiedHandlers(category) {
+		for _, outboundURL := range proxified.proxyConfig.Outbounds {
+			if outboundURL == ref {
+				return proxified.proxyConfig.Category, outboundURL, nil
+			}
+			if serviceLevel && serviceOutbound == "" && strings.Contains(outboundURL, "services[name:"+serviceName+"]") {
+				serviceHandler = proxified.proxyConfig.Category
+				serviceOutbound = outboundURL
+			}
+		}
+	}
+	if serviceOutbound != "" {
+		return serviceHandler, serviceOutbound, nil
+	}
+
+	return "", "", fmt.Errorf("outbound %q is not in the proxy outbound list", ref)
+}
+
+// outboundServiceName reports the services[name:...] filter when ref is a service link
+// with no route command. A route link stays an exact outbound match.
+func outboundServiceName(ref string) (string, bool) {
+	parsed, err := mushroom.Parse(ref)
+	if err != nil || parsed.IsRouteExist() {
+		return "", false
+	}
+	const marker = "services[name:"
+	start := strings.Index(ref, marker)
+	if start < 0 {
+		return "", false
+	}
+	rest := ref[start+len(marker):]
+	end := strings.Index(rest, "]")
+	if end <= 0 {
+		return "", false
+	}
+	return rest[:end], true
 }
 
 func (setup *ProxySetup) sortedProxifiedCategories() []string {
@@ -1429,7 +1549,7 @@ func (setup *ProxySetup) deserializeProxyRequest(zmqEnvelope []string) (message.
 	var proxifiedHandler string
 	var outboundURL string
 	if outboundRef != "" {
-		proxifiedHandler, outboundURL, err = setup.resolveOutboundRef(outboundRef)
+		proxifiedHandler, outboundURL, err = setup.resolveOutboundRef("", outboundRef)
 		if err != nil {
 			return nil, "", err
 		}
@@ -1462,7 +1582,7 @@ func (setup *ProxySetup) parseProxyRequestTail(tail []string) (hmacHash string, 
 	case 0:
 		return "", "", nil
 	case 1:
-		if _, _, resolveErr := setup.resolveOutboundRef(tail[0]); resolveErr == nil {
+		if _, _, resolveErr := setup.resolveOutboundRef("", tail[0]); resolveErr == nil {
 			return "", tail[0], nil
 		}
 		return tail[0], "", nil
