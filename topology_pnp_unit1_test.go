@@ -1,5 +1,18 @@
 package service
 
+/*
+PnP topology unit 1 — one independent service with one command dependency.
+
+Purpose: the command dep names a proxy that is not in this service's topology. The proxy is skipped, read from another JSON file, or fetched through its manager.
+
+step_1_proxy_not_in_topology: Start() skips the missing proxy. hello-world returns no-curve-key. After the proxy starts, its forward command succeeds.
+step_2_proxy_file: the command dep is a pkg:json link to proxy.json. Dereference loads the proxy. An unreadable proxy.json makes Start fail with a permission error.
+step_3_manager_substrate: the command dep is a pkg:ara/noPerf#manager link and the proxy lives in another topology file. Sporulating the link fails until the proxy is running, then the mycelium reads the proxy through its manager.
+
+Run:
+go test -count=1 -run TestPnPTopologyUnit1 -v ./...
+*/
+
 import (
 	"encoding/json"
 	"fmt"
@@ -17,30 +30,6 @@ import (
 	"github.com/noPerfection/topology"
 	"github.com/stretchr/testify/require"
 )
-
-/*
-PnP topology unit 1 — one independent service with one command dependency.
-
-The command dep names a proxy that is not in the topology.
-Start() skips that proxy and succeeds. Nothing else is added yet.
-
-TestPnPTopologyUnit1ProxyFile keeps that proxy in proxy.json and points the
-command dep at that file. Topology dereferences the link when the dep is resolved.
-
-TestPnPTopologyUnit1ManagerSubstrate keeps the independent and the proxy in
-separate topology files. The command dep is a pkg:ara/noPerf#manager link.
-After the proxy is running, the mycelium fetches that proxy through its manager.
-
-TestPnPTopologyUnit1ManagerSubstrateSeparateProcess runs that independent and
-proxy in different processes. Each process has its own topology handler.
-The proxy's ara substrate reads the proxy's own topology when the ara link
-names the proxy's manager endpoint, so the independent handshake secures the route.
-Step 1:
-	Defining an independent service works
-
-Run:
-    go test -count=1 -run 'TestPnPTopologyUnit1' -v .
-*/
 
 func TestPnPTopologyUnit1(t *testing.T) {
 	t.Log("=== PnP topology unit 1: independent service, one command dep, target not added ===")
@@ -172,7 +161,7 @@ func TestPnPTopologyUnit1ProxyFile(t *testing.T) {
 			continue
 		}
 		if proxyHandler.Outbounds == nil {
-			proxyHandler.Outbounds = []string{}
+			proxyHandler.Outbounds = map[string][]string{}
 		}
 		proxyCfg.Handlers[i] = proxyHandler
 	}
@@ -354,7 +343,8 @@ func TestPnPTopologyUnit1ManagerSubstrate(t *testing.T) {
 	require.Equal(t, []string{araLink}, mainIndependent.CommandDeps[0].Proxies)
 
 	t.Log("Proxy is not running. Dereferencing the ara link fails.")
-	earlySubstrate := independent.manager.GetSubstrate()
+	earlySubstrate, err := independent.manager.GetSubstrate()
+	require.NoError(t, err)
 	var earlySoil ahmetsonMushroom.Soil
 	require.NoError(t, earlySoil.AddSubstrate(earlySubstrate))
 	earlyLink, err := earlySoil.Hypha(araLink)
@@ -383,7 +373,7 @@ func TestPnPTopologyUnit1ManagerSubstrate(t *testing.T) {
 			continue
 		}
 		if proxyHandler.Outbounds == nil {
-			proxyHandler.Outbounds = []string{}
+			proxyHandler.Outbounds = map[string][]string{}
 		}
 		proxyCfg.Handlers[i] = proxyHandler
 	}
@@ -398,7 +388,8 @@ func TestPnPTopologyUnit1ManagerSubstrate(t *testing.T) {
 	time.Sleep(2 * time.Second)
 
 	t.Log("Mycelium dereferences the ara link and reads the proxy from its manager.")
-	substrate := independent.manager.GetSubstrate()
+	substrate, err := independent.manager.GetSubstrate()
+	require.NoError(t, err)
 	var soil ahmetsonMushroom.Soil
 	require.NoError(t, soil.AddSubstrate(substrate))
 	link, err := soil.Hypha(araLink)

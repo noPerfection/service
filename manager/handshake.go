@@ -3,7 +3,6 @@ package manager
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -864,7 +863,7 @@ func (m *NodeHandshake) onSecureOutbounds(req message.RequestInterface) message.
 			break
 		}
 		// This service owns the source route. When that route is a proxy handler,
-		// stamp Routes, Outbounds, and Forward here rather than at the caller's start.
+		// stamp the command's outbound here rather than at the caller's start.
 		if err := m.syncOutboundsInConfig(sourceURL, targetURL); err != nil {
 			firstErr = fmt.Errorf("syncOutboundsInConfig(sourceURL: %s, targetURL: %s): %w", sourceURL, targetURL, err)
 			break
@@ -920,28 +919,8 @@ func (m *NodeHandshake) syncOutboundsInConfig(sourceURL, targetURL mushroom.Topo
 	if !ok {
 		return nil
 	}
-	if proxyHandler.Outbounds == nil {
-		proxyHandler.Outbounds = []string{}
-	}
-
 	outboundURL := targetURL.HandlerLink().String()
-
-	updated := false
-	if !slices.Contains(proxyHandler.Routes, command) {
-		proxyHandler.Routes = append(proxyHandler.Routes, command)
-		updated = true
-	}
-	if proxyHandler.SetOutbound(outboundURL) {
-		updated = true
-	}
-	if proxyHandler.Forward == nil {
-		proxyHandler.Forward = make(map[string]string)
-	}
-	if proxyHandler.Forward[command] != outboundURL {
-		proxyHandler.Forward[command] = outboundURL
-		updated = true
-	}
-	if !updated {
+	if !proxyHandler.SetOutbound(command, outboundURL) {
 		return nil
 	}
 	if err := tp.SetHandler(proxyHandler, handlerURL); err != nil {

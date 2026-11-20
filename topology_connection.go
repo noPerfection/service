@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	ahmetsonMushroom "github.com/ahmetson/mushroom"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/manager"
 	"github.com/noPerfection/service/mushroom"
@@ -99,6 +100,27 @@ func (topologyConnection *TopologyConnection) setupTopologyConnection() (bool, e
 	}
 
 	return owned, nil
+}
+
+// registerManagerSubstrate adds this service's ara substrate to the topology handler.
+// The owner passes its handler. A service that joined a handler already running in
+// this process uses that serving handler, so each manager keeps its own variant.
+func registerManagerSubstrate(owner *topology.Handler, load func() (ahmetsonMushroom.Substrate, error)) error {
+	substrate, subErr := load()
+	if subErr != nil {
+		return fmt.Errorf("manager.GetSubstrate: %w", subErr)
+	}
+	target := owner
+	if target == nil {
+		target = topology.ServingHandler()
+	}
+	if target == nil {
+		return fmt.Errorf("topology handler is not running")
+	}
+	if err := target.AddSubstrate(substrate); err != nil {
+		return fmt.Errorf("topologyHandler.AddSubstrate: %w", err)
+	}
+	return nil
 }
 
 func (topologyConnection *TopologyConnection) isTopologyHandlerRunning() (bool, error) {

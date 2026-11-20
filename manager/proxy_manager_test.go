@@ -111,9 +111,10 @@ func validManagerProxyHandlerConfig(t *testing.T, category string) topologyConfi
 			Category: category,
 			Endpoint: message.NewEndpoint(testEndpointID(t, category), 0),
 		},
-		Routes: []string{message.Any},
-		Outbounds: []string{
-			fmt.Sprintf("pkg:$?var=services[name:%s]&category=%s", "outbound-"+category, handlers.DefaultHandlerCategory),
+		Outbounds: map[string][]string{
+			message.Any: {
+				fmt.Sprintf("pkg:$?var=services[name:%s]&category=%s", "outbound-"+category, handlers.DefaultHandlerCategory),
+			},
 		},
 	}
 }

@@ -296,7 +296,6 @@ func (ext *Extension) Start() error {
 	var npacAnyContextPushed bool
 	var notAddedLinks []string
 	var missingLinks []string
-	var ownsTopology bool
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
 		goto errOccurred
@@ -305,7 +304,7 @@ func (ext *Extension) Start() error {
 		err = fmt.Errorf("zap.Start: %w", err)
 		goto errOccurred
 	}
-	ownsTopology, err = ext.TopologyConnection.setupTopologyConnection()
+	_, err = ext.TopologyConnection.setupTopologyConnection()
 	if err != nil {
 		err = fmt.Errorf("setupTopologyConnection: %w", err)
 		goto errOccurred
@@ -367,12 +366,6 @@ func (ext *Extension) Start() error {
 		err = fmt.Errorf("ensureServiceManager: %w", err)
 		goto errOccurred
 	}
-	if ownsTopology {
-		if err = ext.TopologyConnection.topologyHandler.AddSubstrate(ext.manager.GetSubstrate()); err != nil {
-			err = fmt.Errorf("topologyHandler.AddSubstrate: %w", err)
-			goto errOccurred
-		}
-	}
 
 	if err = ext.TopologyConfig.addCommandDeps(ext.topology()); err != nil {
 		err = fmt.Errorf("addCommandDeps: %w", err)
@@ -427,6 +420,9 @@ func (ext *Extension) Start() error {
 	ext.manager.SetSharedBlocker(&ext.blocker)
 	if err = ext.manager.Start(notAddedLinks); err != nil {
 		err = fmt.Errorf("service.manager.Start: %w", err)
+		goto errOccurred
+	}
+	if err = registerManagerSubstrate(ext.topologyHandler, ext.manager.GetSubstrate); err != nil {
 		goto errOccurred
 	}
 

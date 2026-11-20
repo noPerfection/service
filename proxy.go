@@ -210,7 +210,6 @@ func (proxy *Proxy) Start() error {
 	var npacAnyContextPushed bool
 	var notAddedLinks []string
 	var missingLinks []string
-	var ownsTopology bool
 
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
@@ -220,7 +219,7 @@ func (proxy *Proxy) Start() error {
 		err = fmt.Errorf("zap.Start: %w", err)
 		goto errOccurred
 	}
-	ownsTopology, err = proxy.TopologyConnection.setupTopologyConnection()
+	_, err = proxy.TopologyConnection.setupTopologyConnection()
 	if err != nil {
 		err = fmt.Errorf("setupTopologyConnection: %w", err)
 		goto errOccurred
@@ -315,13 +314,11 @@ func (proxy *Proxy) Start() error {
 		goto errOccurred
 	}
 	// After manager.Start. ProxyManager.Start assigns NodeHandshake there, because
-	// NewHandshake needs the manager handler URL from topology.GetLink. The ara
-	// substrate on this topology handler keeps that handshake.
-	if ownsTopology {
-		if err = proxy.TopologyConnection.topologyHandler.AddSubstrate(proxy.manager.GetSubstrate()); err != nil {
-			err = fmt.Errorf("topologyHandler.AddSubstrate: %w", err)
-			goto errOccurred
-		}
+	// NewHandshake needs the manager handler URL from topology.GetLink. Each
+	// service registers its own ara substrate, including one that joined a
+	// handler already running in this process.
+	if err = registerManagerSubstrate(proxy.TopologyConnection.topologyHandler, proxy.manager.GetSubstrate); err != nil {
+		goto errOccurred
 	}
 
 	if err = proxy.manager.NpacPushAnyContext(proxy.Start); err != nil {
@@ -405,28 +402,15 @@ errOccurred:
 	return err
 }
 
-func (proxy *Proxy) handlerDepRoutes(handlerVariant config.Handler) ([]string, error) {
-	if proxyHandler, ok := handlerVariant.AsProxyHandler(); ok && len(proxyHandler.Routes) > 0 {
-		return append([]string(nil), proxyHandler.Routes...), nil
+func (proxy *Proxy) getRoutes(_ *config.Service, dep *config.DepService) ([]string, error) {
+	if proxy.ProxySetup == nil {
+		return nil, fmt.Errorf("proxy setup is nil")
 	}
-	if ind, ok := handlerVariant.AsIndependentHandler(); ok {
-		_ = ind
-	}
-	return nil, nil
-}
-
-func (proxy *Proxy) getRoutes(serviceConfig *config.Service, dep *config.DepService) ([]string, error) {
-	handlerVariant, err := serviceConfig.HandlerByCategory(dep.Name)
+	commands, err := proxy.RouteCommands(dep.Name)
 	if err != nil {
-		return nil, fmt.Errorf("handler dep %q: %w", dep.Name, err)
+		return nil, fmt.Errorf("proxy.RouteCommands(%q): %w", dep.Name, err)
 	}
-
-	routes, err := proxy.handlerDepRoutes(handlerVariant)
-	if err != nil {
-		return nil, fmt.Errorf("proxy.handlerDepRoutes: %w", err)
-	}
-
-	return routes, nil
+	return commands, nil
 }
 
 func (proxy *Proxy) addAllowedManagerClients(serviceConfig config.Service) error {

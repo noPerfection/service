@@ -25,35 +25,61 @@ import (
 const AraManagerSubstrateURL = "pkg:ara/noPerf#manager"
 
 // GetSubstrate returns the substrate this manager registers with topology.
-func (m *Manager) GetSubstrate() mushroom.Substrate {
-	substrate := &araSubstrate{node: m.NodeHandshake}
-	var soil mushroom.Soil
-	substrate.url, _ = soil.Hypha(AraManagerSubstrateURL)
-	return substrate
+// The manager must be running. The substrate URL carries this manager's endpoint
+// so a shared topology handler can keep one variant per service.
+func (m *Manager) GetSubstrate() (mushroom.Substrate, error) {
+	if m == nil || !m.Running() {
+		return nil, fmt.Errorf("ara substrate: manager is not running")
+	}
+	return newAraSubstrate(m.NodeHandshake, m.Endpoint())
 }
 
 // GetSubstrate returns the substrate this proxy manager registers with topology.
-func (m *ProxyManager) GetSubstrate() mushroom.Substrate {
-	substrate := &araSubstrate{node: m.NodeHandshake}
+// The manager must be running. The substrate URL carries this manager's endpoint
+// so a shared topology handler can keep one variant per service.
+func (m *ProxyManager) GetSubstrate() (mushroom.Substrate, error) {
+	if m == nil || !m.Running() {
+		return nil, fmt.Errorf("ara substrate: manager is not running")
+	}
+	return newAraSubstrate(m.NodeHandshake, m.Endpoint())
+}
+
+func newAraSubstrate(node *NodeHandshake, endpoint message.Endpoint) (mushroom.Substrate, error) {
+	if node == nil {
+		return nil, fmt.Errorf("ara substrate: manager is not running")
+	}
+	if endpoint.Id == "" {
+		return nil, fmt.Errorf("ara substrate: manager endpoint id is empty")
+	}
+	raw := fmt.Sprintf("%s?endpoint.id=%s&endpoint.port=%d",
+		AraManagerSubstrateURL, url.QueryEscape(endpoint.Id), endpoint.Port)
 	var soil mushroom.Soil
-	substrate.url, _ = soil.Hypha(AraManagerSubstrateURL)
-	return substrate
+	hypha, err := soil.Hypha(raw)
+	if err != nil {
+		return nil, fmt.Errorf("soil.Hypha(%q): %w", raw, err)
+	}
+	base, err := soil.Hypha(AraManagerSubstrateURL)
+	if err != nil {
+		return nil, fmt.Errorf("soil.Hypha(%q): %w", AraManagerSubstrateURL, err)
+	}
+	return &araSubstrate{url: hypha, base: base, node: node}, nil
 }
 
 type araSubstrate struct {
 	url  mushroom.Hypha
+	base mushroom.Hypha
 	node *NodeHandshake
 }
 
 var _ mushroom.Substrate = (*araSubstrate)(nil)
 
 func (s *araSubstrate) MushroomURL() string {
-	return AraManagerSubstrateURL
+	return s.url.String()
 }
 
-func (s *araSubstrate) Forage(url mushroom.Hypha) (any, error) {
-	if !s.url.Satisfies(url) {
-		return nil, fmt.Errorf("ara substrate: forage URL %q does not satisfy %q", url.String(), AraManagerSubstrateURL)
+func (s *araSubstrate) Forage(target mushroom.Hypha) (any, error) {
+	if !s.base.Satisfies(target) {
+		return nil, fmt.Errorf("ara substrate: forage URL %q does not satisfy %q", target.String(), AraManagerSubstrateURL)
 	}
 	return "manager", nil
 }
@@ -66,7 +92,7 @@ func (s *araSubstrate) Digest(url mushroom.Hypha, data any, soil *mushroom.Soil)
 	if !url.URL || url.Dereference {
 		return nil, fmt.Errorf("ara substrate: digest URL must be a link")
 	}
-	if !s.url.Satisfies(url) {
+	if !s.base.Satisfies(url) {
 		return nil, fmt.Errorf("ara substrate: digest URL %q does not satisfy %q", url.String(), AraManagerSubstrateURL)
 	}
 	module, ok := data.(string)
@@ -190,6 +216,12 @@ func (mycelium *araMycelium) Spore(path string) (any, error) {
 
 	colony, substrate, recognizeErr := mycelium.soil.Recognize(hypha)
 	if recognizeErr != nil {
+		// This colony's URL names one manager endpoint. A link to another manager
+		// does not select it. Read that link from this node: ownService when the
+		// endpoint is ours, otherwise open that manager.
+		if mycelium.substrate != nil && mycelium.substrate.base.Satisfies(hypha) {
+			return mycelium.lookup(hypha)
+		}
 		return nil, fmt.Errorf("ara substrate: spore %q: %w", path, recognizeErr)
 	}
 

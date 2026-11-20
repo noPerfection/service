@@ -1,14 +1,14 @@
 package service
 
 /*
-PnP topology unit 2 — one independent service with one command dependency.
-They are communicating via a ara substrate.
+PnP topology unit 2 — independent and proxy in separate processes, one ara command dependency.
 
-Step 1:
-	Defining an independent service and proxy service as two separate proxies
+Purpose: each process has its own topology handler. The command dep is a pkg:ara/noPerf#manager link that names the proxy's manager endpoint.
+
+step_1_separate_process: the proxy's ara substrate reads the proxy from its own topology. The independent handshake secures the route, and forward through the proxy returns hello world.
 
 Run:
-    go test -count=1 -run 'TestPnPTopologyUnit2' -v .
+go test -count=1 -run TestPnPTopologyUnit1ManagerSubstrateSeparateProcess -v ./...
 */
 
 import (
@@ -63,7 +63,7 @@ type pnpAraProcSpec struct {
 // The independent handshake sends SecureOutbounds to the proxy with an ara link
 // that names the proxy. The proxy's ownService reads that service from the proxy's
 // topology, and the handshake secures the route.
-func TestPnPTopologyUnit1ManagerSubstrateSeparateProcess(t *testing.T) {
+func TestPnPTopologyUnit2ManagerSubstrateSeparateProcess(t *testing.T) {
 	switch os.Getenv(pnpAraProcRoleEnv) {
 	case pnpAraProcIndependent:
 		runPnPAraIndependentProcess(t)
@@ -255,7 +255,10 @@ func runPnPAraIndependentProcess(t *testing.T) {
 // the proxy's forward route. That handler sends the request to the independent
 // over the route the handshake secured.
 func pnpAraReadProxyAndHello(independent *Independent, spec pnpAraProcSpec) error {
-	substrate := independent.manager.GetSubstrate()
+	substrate, err := independent.manager.GetSubstrate()
+	if err != nil {
+		return fmt.Errorf("manager.GetSubstrate: %w", err)
+	}
 	var soil ahmetsonMushroom.Soil
 	if err := soil.AddSubstrate(substrate); err != nil {
 		return fmt.Errorf("soil.AddSubstrate: %w", err)
@@ -331,7 +334,7 @@ func runPnPAraProxyProcess(t *testing.T) {
 			continue
 		}
 		if proxyHandler.Outbounds == nil {
-			proxyHandler.Outbounds = []string{}
+			proxyHandler.Outbounds = map[string][]string{}
 		}
 		proxyCfg.Handlers[i] = proxyHandler
 	}

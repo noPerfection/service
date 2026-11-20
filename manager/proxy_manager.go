@@ -785,7 +785,7 @@ func (m *ProxyManager) setProxyHandler(proxyHandler topologyConfig.ProxyHandler)
 		return fmt.Errorf("proxyHandlersClient is nil")
 	}
 	if proxyHandler.Outbounds == nil {
-		proxyHandler.Outbounds = []string{}
+		proxyHandler.Outbounds = map[string][]string{}
 	}
 	configParams, err := datatype.NewFromInterface(proxyHandler)
 	if err != nil {
