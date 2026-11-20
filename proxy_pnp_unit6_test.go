@@ -62,7 +62,6 @@ func TestPnPProxyUnit6(t *testing.T) {
 					Category: DefaultHandlerCategory,
 					Endpoint: proxyMainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

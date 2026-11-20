@@ -60,7 +60,6 @@ func TestPnPProxyUnit7(t *testing.T) {
 					Category: DefaultHandlerCategory,
 					Endpoint: frontMainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,
@@ -94,7 +93,6 @@ func TestPnPProxyUnit7(t *testing.T) {
 						Proxies: []string{fmt.Sprintf("pkg:$?var=services[name:%s]", frontName)},
 					}},
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

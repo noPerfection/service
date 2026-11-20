@@ -17,7 +17,7 @@ Independent and extension keep 27 sockets. A proxy keeps 35: the same set,
 plus the inproc setup bus, without the manager's client to the main control.
 
 Run:
-go test -count=1 -run TestSocketsPnPUnit1 -v .
+go test -count=1 -run TestPnPSocketsUnit1 -v .
 */
 
 import (
@@ -236,7 +236,7 @@ type tracedSocket struct {
 	role    string
 }
 
-func TestSocketsPnPUnit1(t *testing.T) {
+func TestPnPSocketsUnit1(t *testing.T) {
 	if role := os.Getenv("SOCKETS_PNP_CHILD"); role != "" {
 		startSocketsService(t, role)
 		// Handler threads create their wake pipe just after Start returns.
@@ -284,7 +284,7 @@ func launchSocketsService(t *testing.T, tracer, role string) []tracedSocket {
 	dir := t.TempDir()
 	dump := filepath.Join(dir, role+".sockets")
 	flag := filepath.Join(dir, role+".flag")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSocketsPnPUnit1$", "-test.count=1", "-test.timeout=60s")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPnPSocketsUnit1$", "-test.count=1", "-test.timeout=60s")
 	cmd.Env = append(os.Environ(),
 		"SOCKETS_PNP_CHILD="+role,
 		"SOCKETS_PNP_DUMP="+dump,
@@ -348,7 +348,6 @@ func startSocketsService(t *testing.T, role string) {
 						Category: DefaultHandlerCategory,
 						Endpoint: mainEndpoint,
 					},
-					Routes: []string{"hello"},
 				},
 				IndependentHandler{
 					Type:     ReplierType,

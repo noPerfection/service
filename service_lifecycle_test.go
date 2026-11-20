@@ -67,7 +67,6 @@ func newLifecycleProxy(t *testing.T, configPath string) (*Proxy, message.Endpoin
 					Category: DefaultHandlerCategory,
 					Endpoint: mainEndpoint,
 				},
-				Routes: []string{pnpCmdHello},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

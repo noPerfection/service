@@ -126,14 +126,16 @@ func registerProxyHandlerOutbounds(t *testing.T, proxyConfig topologyConfig.Prox
 	t.Helper()
 
 	byService := make(map[string][]topologyConfig.IndependentHandler)
-	for _, url := range proxyConfig.Outbounds {
-		serviceName, category, err := parseTestOutboundURL(url)
-		require.NoError(t, err)
-		byService[serviceName] = append(byService[serviceName], topologyConfig.IndependentHandler{
-			Type:     topologyConfig.SyncReplierType,
-			Category: category,
-			Endpoint: message.NewEndpoint(testEndpointID(t, "outbound-"+serviceName+"-"+category), 0),
-		})
+	for _, urls := range proxyConfig.Outbounds {
+		for _, url := range urls {
+			serviceName, category, err := parseTestOutboundURL(url)
+			require.NoError(t, err)
+			byService[serviceName] = append(byService[serviceName], topologyConfig.IndependentHandler{
+				Type:     topologyConfig.SyncReplierType,
+				Category: category,
+				Endpoint: message.NewEndpoint(testEndpointID(t, "outbound-"+serviceName+"-"+category), 0),
+			})
+		}
 	}
 
 	services := make([]topologyConfig.Service, 0, len(byService))
@@ -206,21 +208,21 @@ func requireProxyManagerStatus(t *testing.T, managerControl *protocolClient.Cont
 func TestValidateProxyHandlerOutboundsRequiresURL(t *testing.T) {
 	tests := []struct {
 		name        string
-		outbounds   []string
+		outbounds   map[string][]string
 		expectedErr string
 	}{
 		{
 			name:      "empty",
-			outbounds: []string{},
+			outbounds: map[string][]string{},
 		},
 		{
 			name:        "missing url",
-			outbounds:   []string{""},
-			expectedErr: "outbounds[0] url is required",
+			outbounds:   map[string][]string{"hello": {""}},
+			expectedErr: `outbounds["hello"][0] url is required`,
 		},
 		{
 			name:      "valid url",
-			outbounds: []string{testOutboundURL("api", "main")},
+			outbounds: map[string][]string{"hello": {testOutboundURL("api", "main")}},
 		},
 	}
 
@@ -262,7 +264,7 @@ func TestProxyHandlersSetProxyHandler(t *testing.T) {
 	require.Contains(t, reply.ErrorMessage(), "Can not convert 'config' to noPerfection/topology/config.ProxyHandler: ")
 
 	noOutbounds := proxyConfig
-	noOutbounds.Outbounds = []string{}
+	noOutbounds.Outbounds = map[string][]string{}
 	reply = proxyManagerRequest(t, client, SetProxyHandlerCommand, proxyManagerConfigParams(t, noOutbounds))
 	require.True(t, reply.IsOK(), reply.ErrorMessage())
 	requireProxyHandlerExists(t, client, category, true)
@@ -272,7 +274,6 @@ func TestProxyHandlersSetProxyHandler(t *testing.T) {
 	requireProxyHandlerExists(t, client, category, false)
 
 	noProxyHandle := validProxyHandlerConfig(t, "without-proxy-handle")
-	noProxyHandle.Routes = nil
 	reply = proxyManagerRequest(t, client, SetProxyHandlerCommand, proxyManagerConfigParams(t, noProxyHandle))
 	require.False(t, reply.IsOK())
 	require.Equal(t, "can not set a proxy since no proxy handle for `without-proxy-handle` or `default` for any command proxy handle is set", reply.ErrorMessage())
@@ -283,7 +284,6 @@ func TestProxyHandlersSetProxyHandler(t *testing.T) {
 	requireProxyHandlerExists(t, client, category, false)
 
 	withConfigRoutes := proxyConfig
-	withConfigRoutes.Routes = nil
 	reply = proxyManagerRequest(t, client, SetProxyHandlerCommand, proxyManagerConfigParams(t, withConfigRoutes))
 	require.True(t, reply.IsOK(), reply.ErrorMessage())
 	requireProxyHandlerExists(t, client, category, true)
@@ -338,7 +338,6 @@ func TestProxyHandlersStartStopProxyHandler(t *testing.T) {
 	category := "api"
 	proxyConfig := validProxyHandlerConfig(t, category)
 	registerProxyHandlerOutbounds(t, proxyConfig)
-	proxyConfig.Routes = []string{message.Any}
 	require.NoError(t, manager.Route("hello", proxyOKRoute, category))
 	require.NoError(t, manager.Route(message.Any, proxyOKRoute, category))
 
@@ -415,7 +414,6 @@ func TestProxyHandlersHandleFuncWhitelistAndRouteFallback(t *testing.T) {
 	defer managerClient.Close()
 
 	defaultConfig := validProxyHandlerConfig(t, "default-whitelist")
-	defaultConfig.Routes = nil
 	registerProxyHandlerOutbounds(t, defaultConfig)
 	requireStartedProxyConfig(t, managerClient, defaultConfig)
 	defaultClient := newProxyHandlerClient(t, defaultConfig)
@@ -424,7 +422,6 @@ func TestProxyHandlersHandleFuncWhitelistAndRouteFallback(t *testing.T) {
 	requireStoppedAndRemovedProxyConfig(t, managerClient, defaultConfig.Category)
 
 	handlerAnyConfig := validProxyHandlerConfig(t, "handler-any")
-	handlerAnyConfig.Routes = []string{message.Any}
 	registerProxyHandlerOutbounds(t, handlerAnyConfig)
 	requireStartedProxyConfig(t, managerClient, handlerAnyConfig)
 	handlerAnyClient := newProxyHandlerClient(t, handlerAnyConfig)
@@ -435,7 +432,6 @@ func TestProxyHandlersHandleFuncWhitelistAndRouteFallback(t *testing.T) {
 	delete(manager.routes, message.Any)
 
 	managerHelloConfig := validProxyHandlerConfig(t, "manager-hello")
-	managerHelloConfig.Routes = nil
 	registerProxyHandlerOutbounds(t, managerHelloConfig)
 	requireStartedProxyConfig(t, managerClient, managerHelloConfig)
 	managerHelloClient := newProxyHandlerClient(t, managerHelloConfig)
@@ -447,7 +443,6 @@ func TestProxyHandlersHandleFuncWhitelistAndRouteFallback(t *testing.T) {
 	manager.routes[message.Any] = proxyMessageRoute("manager any")
 
 	managerAnyConfig := validProxyHandlerConfig(t, "manager-any")
-	managerAnyConfig.Routes = nil
 	registerProxyHandlerOutbounds(t, managerAnyConfig)
 	requireStartedProxyConfig(t, managerClient, managerAnyConfig)
 	managerAnyClient := newProxyHandlerClient(t, managerAnyConfig)
@@ -477,20 +472,20 @@ func TestProxyHandlersSerializeDeserializeRequestOutbound(t *testing.T) {
 	require.NoError(t, err)
 	proxyRequest := raw.(*ProxyRequest)
 	require.Equal(t, "api", proxyRequest.proxifiedHandler)
-	require.Equal(t, proxyConfig.Outbounds[0], proxyRequest.outboundURL)
+	require.Equal(t, proxyConfig.Outbounds["hello"][0], proxyRequest.outboundURL)
 
 	envelope, err := manager.SerializeRequest(proxyRequest)
 	require.NoError(t, err)
-	require.Equal(t, []string{"", request.String(), proxyConfig.Outbounds[0]}, envelope)
+	require.Equal(t, []string{"", request.String(), proxyConfig.Outbounds["hello"][0]}, envelope)
 
-	raw, _, err = manager.DeserializeRequest(message.MessageToEnvelope("", request.String(), proxyConfig.Outbounds[0]))
+	raw, _, err = manager.DeserializeRequest(message.MessageToEnvelope("", request.String(), proxyConfig.Outbounds["hello"][0]))
 	require.NoError(t, err)
 	proxyRequest = raw.(*ProxyRequest)
 	require.Equal(t, "api", proxyRequest.proxifiedHandler)
-	require.Equal(t, proxyConfig.Outbounds[0], proxyRequest.outboundURL)
+	require.Equal(t, proxyConfig.Outbounds["hello"][0], proxyRequest.outboundURL)
 
 	_, _, err = manager.DeserializeRequest(message.MessageToEnvelope("", request.String(), "", "pkg:$?var=services[name:missing]&category=main"))
-	require.EqualError(t, err, `outbound "pkg:$?var=services[name:missing]&category=main" not found`)
+	require.EqualError(t, err, `outbound "pkg:$?var=services[name:missing]&category=main" is not in the proxy outbound list`)
 }
 
 func TestProxyRequestForwardUsesOutboundClients(t *testing.T) {
@@ -516,7 +511,7 @@ func TestProxyRequestForwardUsesOutboundClients(t *testing.T) {
 			Category: "proxy",
 			Endpoint: message.NewEndpoint(testEndpointID(t, "proxy-forward"), 0),
 		},
-		Outbounds: outboundURLs,
+		Outbounds: map[string][]string{"forward": outboundURLs},
 	}
 
 	manager := NewProxyHandlers(testEndpointID(t, "proxy-manager-forward"))
@@ -579,8 +574,9 @@ func TestProxyHandlerRouteForwardsToOutboundAcrossLifecycle(t *testing.T) {
 			Category: proxyCategory,
 			Endpoint: message.NewEndpoint(testEndpointID(t, "proxy-route-forward"), 0),
 		},
-		Routes:    []string{message.Any},
-		Outbounds: []string{testOutboundURL(serviceName, "echo")},
+		Outbounds: map[string][]string{
+			message.Any: {testOutboundURL(serviceName, "echo")},
+		},
 	}
 
 	require.NoError(t, manager.Route(message.Any, proxyForwardRoute, proxyCategory))
@@ -629,9 +625,9 @@ func TestProxyHandlerConfiguredForwardOverridesTailOutbound(t *testing.T) {
 			Category: proxyCategory,
 			Endpoint: message.NewEndpoint(testEndpointID(t, "proxy-forward-config"), 0),
 		},
-		Routes:    []string{"forward"},
-		Forward:   map[string]string{"forward": configuredURL},
-		Outbounds: []string{defaultURL, configuredURL},
+		Outbounds: map[string][]string{
+			"forward": {configuredURL, defaultURL},
+		},
 	}
 
 	require.NoError(t, manager.Route(message.Any, proxyForwardRoute, proxyCategory))
@@ -807,8 +803,9 @@ func validProxyHandlerConfig(t *testing.T, category string) topologyConfig.Proxy
 			Category: category,
 			Endpoint: message.NewEndpoint(testEndpointID(t, category), 0),
 		},
-		Routes:    []string{"hello"},
-		Outbounds: []string{testOutboundURL(outboundName, DefaultHandlerCategory)},
+		Outbounds: map[string][]string{
+			"hello": {testOutboundURL(outboundName, DefaultHandlerCategory)},
+		},
 	}
 }
 

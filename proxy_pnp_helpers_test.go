@@ -49,7 +49,6 @@ func pnpChainMinimalProxyService(name string, mainEP, mgrEP message.Endpoint, mg
 					Category: DefaultHandlerCategory,
 					Endpoint: mainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			topologyConfig.IndependentHandler{
 				Type:     topologyConfig.SyncReplierType,

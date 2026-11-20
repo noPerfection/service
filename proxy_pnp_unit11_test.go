@@ -370,9 +370,9 @@ func pnpUnit11ProxyHandler(t *testing.T, proxyName string) ProxyHandler {
 func pnpUnit11ForwardTarget(t *testing.T, proxyName, command string) string {
 	t.Helper()
 	proxyHandler := pnpUnit11ProxyHandler(t, proxyName)
-	target, ok := proxyHandler.Forward[command]
-	require.Truef(t, ok, "proxy %s has no forward for %q (forwards: %v outbounds: %v)", proxyName, command, proxyHandler.Forward, proxyHandler.Outbounds)
-	return target
+	targets := proxyHandler.Outbounds[command]
+	require.NotEmptyf(t, targets, "proxy %s has no outbound for %q (outbounds: %v)", proxyName, command, proxyHandler.Outbounds)
+	return targets[0]
 }
 
 func TestPnPProxyUnit11HandlerDep(t *testing.T) {
@@ -633,18 +633,19 @@ func TestPnPProxyUnit11HandlerAndCommandDep(t *testing.T) {
 
 		handlerConfig := pnpUnit11ProxyHandler(t, handlerName)
 		t.Logf("handler outbounds: %v", handlerConfig.Outbounds)
-		t.Logf("handler forwards: %v", handlerConfig.Forward)
-		require.Contains(t, handlerConfig.Forward[pnpCmdForward], "services[name:"+commandName+"]")
-		require.Contains(t, handlerConfig.Forward[pnpUnit11CmdGreeting], "services[name:"+hostName+"]")
+		require.NotEmpty(t, handlerConfig.Outbounds[pnpCmdForward])
+		require.Contains(t, handlerConfig.Outbounds[pnpCmdForward][0], "services[name:"+commandName+"]")
+		require.NotEmpty(t, handlerConfig.Outbounds[pnpUnit11CmdGreeting])
+		require.Contains(t, handlerConfig.Outbounds[pnpUnit11CmdGreeting][0], "services[name:"+hostName+"]")
 		commandTarget := pnpUnit11ForwardTarget(t, commandName, pnpUnit11CmdGreeting)
 		require.Contains(t, commandTarget, "services[name:"+hostName+"]")
-		require.NotEmpty(t, handlerConfig.Outbounds)
 
 		defaultChain := "handler-default-dep-host-greetings-reply"
-		if strings.Contains(handlerConfig.Outbounds[0], "services[name:"+commandName+"]") {
+		defaultTargets := handlerConfig.Outbounds["default"]
+		if len(defaultTargets) > 0 && strings.Contains(defaultTargets[0], "services[name:"+commandName+"]") {
 			defaultChain = "handler-default-dep-command-greeting-dep-host-forward-reply"
 		}
-		t.Logf("first outbound: %s", handlerConfig.Outbounds[0])
+		t.Logf("default outbounds: %v", defaultTargets)
 
 		pnpUnit11RequireMessage(t, handlerMain, "send-to-host", "handler-send-to-host-dep-host-greetings-reply")
 		pnpUnit11RequireMessage(t, handlerMain, "send-to-proxy", "handler-send-to-proxy-dep-command-greeting-dep-host-forward-reply")

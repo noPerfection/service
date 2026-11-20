@@ -53,7 +53,6 @@ func newPnPProxyFixture1(t *testing.T) *pnpProxyFixture1 {
 					Category: DefaultHandlerCategory,
 					Endpoint: mainEndpoint,
 				},
-				Routes: []string{pnpCmdHello, pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

@@ -128,7 +128,6 @@ func pnpChainFrontProxyConfig(
 					Category: DefaultHandlerCategory,
 					Endpoint: frontMainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,
@@ -158,7 +157,6 @@ func pnpChainProxy2Config(
 					Category: DefaultHandlerCategory,
 					Endpoint: proxy2MainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,
@@ -419,7 +417,6 @@ func pnpChainProxyHostConfig(
 					Endpoint:    hostMainEP,
 					CommandDeps: pnpChainTwoProxyHostDeps(frontName, proxy2Name),
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

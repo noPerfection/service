@@ -294,7 +294,6 @@ func newPnPManagedProxyFixture2(t *testing.T) *pnpManagedFixture2 {
 					Category: DefaultHandlerCategory,
 					Endpoint: proxyMainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

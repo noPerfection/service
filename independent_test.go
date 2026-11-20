@@ -397,7 +397,9 @@ func TestAddHardcodedServicesToTopologyAddsProxyService(t *testing.T) {
 					Category: "default-name",
 					Endpoint: message.NewEndpoint(testEndpointID(t, "proxy"), 8001),
 				},
-				Outbounds: []string{outboundLink("hello-world", handlers.DefaultHandlerCategory)},
+				Outbounds: map[string][]string{
+					message.Any: {outboundLink("hello-world", handlers.DefaultHandlerCategory)},
+				},
 			},
 		},
 	}
@@ -556,22 +558,20 @@ func TestEnsureProxyHandlerOutboundAddsRouteAndOutboundURL(t *testing.T) {
 			Category: handlers.DefaultHandlerCategory,
 			Endpoint: message.NewEndpoint(testEndpointID(t, "proxy"), 0),
 		},
-		Routes:    []string{"existing"},
-		Outbounds: []string{existingOutbound},
+		Outbounds: map[string][]string{
+			"existing": {existingOutbound},
+		},
 	}
 	newOutbound := outboundLink("custom-service", "web")
 
-	proxyConfig.Routes = appendUnique(proxyConfig.Routes, "hello")
-	changed := proxyConfig.SetOutbound(newOutbound)
+	changed := proxyConfig.SetOutbound("hello", newOutbound)
 	require.True(t, changed)
-	require.ElementsMatch(t, []string{"existing", "hello"}, proxyConfig.Routes)
-	require.Len(t, proxyConfig.Outbounds, 2)
-	require.Contains(t, proxyConfig.Outbounds, existingOutbound)
-	require.Contains(t, proxyConfig.Outbounds, newOutbound)
+	require.Equal(t, []string{existingOutbound}, proxyConfig.Outbounds["existing"])
+	require.Equal(t, []string{newOutbound}, proxyConfig.Outbounds["hello"])
 
-	changed = proxyConfig.SetOutbound(newOutbound)
+	changed = proxyConfig.SetOutbound("hello", newOutbound)
 	require.False(t, changed)
-	require.Len(t, proxyConfig.Outbounds, 2)
+	require.Equal(t, []string{newOutbound}, proxyConfig.Outbounds["hello"])
 }
 
 func TestCommandOutboundTargetUsesFacadeURL(t *testing.T) {
@@ -899,6 +899,13 @@ func protocolProxyLikeServiceWithInprocHandlers(t *testing.T, name string, servi
 	return protocolProxyLikeServiceWithHandlerParameters(t, name, serviceType, protocol, inprocHandlers, nil, outbounds...)
 }
 
+func proxyOutbounds(command string, urls ...string) map[string][]string {
+	if command == "" || len(urls) == 0 {
+		return nil
+	}
+	return map[string][]string{command: append([]string(nil), urls...)}
+}
+
 func protocolProxyLikeServiceWithHandlerParameters(t *testing.T, name string, serviceType topologyConfig.Type, protocol string, inprocHandlers, ipcHandlers []string, outbounds ...string) topologyConfig.Service {
 	t.Helper()
 	proxyHandler := topologyConfig.ProxyHandler{
@@ -907,8 +914,7 @@ func protocolProxyLikeServiceWithHandlerParameters(t *testing.T, name string, se
 			Category: handlers.DefaultHandlerCategory,
 			Endpoint: protocolEndpoint(t, name, protocol),
 		},
-		Routes:    []string{message.Any},
-		Outbounds: append([]string(nil), outbounds...),
+		Outbounds: proxyOutbounds(message.Any, outbounds...),
 	}
 	return topologyConfig.Service{
 		Type:      serviceType,
@@ -1315,7 +1321,6 @@ func Test004ServiceStartKeepsProxyPublicKeys(t *testing.T) {
 						Category: "main",
 						Endpoint: message.NewEndpoint(testEndpointID(t, name), 8000),
 					},
-					Routes: []string{"hello"},
 				},
 			},
 		}
@@ -1348,7 +1353,6 @@ func Test004ServiceStartKeepsProxyPublicKeys(t *testing.T) {
 						Category: "main",
 						Endpoint: message.NewEndpoint("localhost", 8001),
 					},
-					Routes: []string{"hello"},
 				},
 				topologyConfig.IndependentHandler{
 					Type:     topologyConfig.SyncReplierType,

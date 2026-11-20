@@ -322,7 +322,6 @@ func pnpUnit4ConfigureProxy2Service(t *testing.T, fx *pnpManagedFixture4, mainEP
 					Category: DefaultHandlerCategory,
 					Endpoint: mainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

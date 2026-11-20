@@ -43,7 +43,6 @@ func newProxyConfig(proxyName string, proxyMainEP, proxyMgrEP message.Endpoint, 
 					Category: DefaultHandlerCategory,
 					Endpoint: proxyMainEP,
 				},
-				Routes: []string{pnpCmdForward},
 			},
 			IndependentHandler{
 				Type:     SyncReplierType,

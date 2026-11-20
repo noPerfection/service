@@ -67,8 +67,9 @@ func startableInprocProxyService(name, outboundName string) Config {
 					Category: DefaultHandlerCategory,
 					Endpoint: message.NewEndpoint(name, 0),
 				},
-				Routes:    []string{message.Any},
-				Outbounds: []string{outboundLink(outboundName, DefaultHandlerCategory)},
+				Outbounds: map[string][]string{
+					message.Any: {outboundLink(outboundName, DefaultHandlerCategory)},
+				},
 			},
 		},
 	}

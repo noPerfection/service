@@ -302,7 +302,7 @@ func (tc *TopologyConfig) addHandlerConfigs(tp topology.TopologyInterface) (map[
 				if serviceConfig.Type == config.ProxyType {
 					if proxyHandler, ok := handler.AsProxyHandler(); ok {
 						if proxyHandler.Outbounds == nil {
-							proxyHandler.Outbounds = []string{}
+							proxyHandler.Outbounds = map[string][]string{}
 						}
 						handler = proxyHandler
 					}
