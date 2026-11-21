@@ -2,6 +2,7 @@
 package manager
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -192,6 +193,15 @@ func (m *Manager) SetHandshakeRequestTimeout(timeout time.Duration) {
 	m.pendingHandshakeRequestTimeout = timeout
 }
 
+// StopBackgroundHandshake stops the dependency handshake so a shutdown does not
+// restart a dependency that this process is in the middle of stopping.
+func (m *Manager) StopBackgroundHandshake() {
+	if m == nil || m.NodeHandshake == nil {
+		return
+	}
+	m.stopBackgroundHandshake()
+}
+
 func managerWhitelistCommands() []string {
 	return []string{
 		IsServiceRunning,
@@ -344,18 +354,34 @@ func (m *Manager) StartService(serviceURL string) (string, error) {
 	if match {
 		return "", fmt.Errorf("can't start itself: service is already running")
 	}
-	if m.topology == nil {
+	// Snapshot the client. StopService clears the field while a restart is in flight.
+	tp := m.topology
+	if tp == nil {
 		return "", fmt.Errorf("topology is nil")
 	}
-	record, err := m.topology.Service(serviceURL)
-	if err == nil && record.IsInproc() {
-		endpoint, handlerType, err := inprocTopologyExtensionEndpoint(m.topology)
+	record, err := tp.Service(serviceURL)
+	if err != nil {
+		return "", err
+	}
+	// A live manager means the process is up and only its main handler may be stopped.
+	// Ask that manager to start the handler again instead of spawning another process.
+	if record.IsIpc() || record.IsInproc() {
+		running, probeErr := m.IsServiceRunning(serviceURL, 1)
+		if probeErr == nil && running {
+			if m.NodeHandshake == nil {
+				return "", fmt.Errorf("service %q is running but has no manager connection", record.Name)
+			}
+			return m.NodeHandshake.startRemoteService(record.Name)
+		}
+	}
+	if record.IsInproc() {
+		endpoint, handlerType, err := inprocTopologyExtensionEndpoint(tp)
 		if err != nil {
 			return "", err
 		}
 		return startInprocService(endpoint, handlerType, record.Name)
 	}
-	return m.topology.StartService(serviceURL)
+	return tp.StartService(serviceURL)
 }
 
 func (m *Manager) IsServiceRunning(serviceURL string, attempts ...int) (bool, error) {
@@ -369,7 +395,95 @@ func (m *Manager) IsServiceRunning(serviceURL string, attempts ...int) (bool, er
 	if m.topology == nil {
 		return false, fmt.Errorf("topology is nil")
 	}
-	return false, fmt.Errorf("Manager can not probe service running for other services, please call via a manager's socket")
+	record, err := m.topology.Service(serviceURL)
+	if err != nil {
+		return false, fmt.Errorf("topology.Service(%q): %w", serviceURL, err)
+	}
+	endpoint, err := ManagerEndpointForService(record)
+	if err != nil {
+		return false, err
+	}
+	tries := 1
+	if len(attempts) > 0 && attempts[0] > 0 {
+		tries = attempts[0]
+	}
+	var last error
+	for i := 0; i < tries; i++ {
+		running, probeErr := probeRemoteManager(endpoint, record, serviceURL)
+		if probeErr == nil {
+			return running, nil
+		}
+		last = probeErr
+		if managerProbeMeansUp(probeErr) {
+			return true, nil
+		}
+		if i+1 < tries {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	if last != nil && managerProbeMeansDown(last) {
+		return false, nil
+	}
+	if last != nil {
+		return false, last
+	}
+	return false, nil
+}
+
+// probeRemoteManager asks serviceURL's manager whether that service is running.
+// A missing manager socket times out. A curve or access error means the manager answered.
+func probeRemoteManager(endpoint message.Endpoint, record config.Service, serviceURL string) (bool, error) {
+	return probeRemoteManagerTimeout(endpoint, record, serviceURL, managerProbeTimeout(record))
+}
+
+func probeRemoteManagerTimeout(endpoint message.Endpoint, record config.Service, serviceURL string, timeout time.Duration) (bool, error) {
+	node, err := protocolClient.NewSyncReplier(endpoint.Id, endpoint.Port)
+	if err != nil {
+		return false, err
+	}
+	defer node.Close()
+	node.Attempt(1)
+	if timeout <= 0 {
+		timeout = managerProbeTimeout(record)
+	}
+	node.Timeout(timeout)
+	reply, err := node.Request(&message.Request{
+		Command:    IsServiceRunning,
+		Parameters: datatype.New().Set("service", serviceURL),
+	})
+	if err != nil {
+		return false, err
+	}
+	if !reply.IsOK() {
+		return false, fmt.Errorf("reply.Message: %s", reply.ErrorMessage())
+	}
+	running, err := reply.ReplyParameters().BoolValue("running")
+	if err != nil {
+		return false, err
+	}
+	return running, nil
+}
+
+func managerProbeMeansUp(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, message.ErrAccessDenied) || errors.Is(err, message.ErrNoCurveKey) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "access-denied") || strings.Contains(lower, "no-curve-key") || strings.Contains(lower, "nocurvekey")
+}
+
+func managerProbeMeansDown(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, message.ErrReqTimeout) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "timeout") || strings.Contains(lower, "connection refused")
 }
 
 // Stops and unlocks the blocker of the service.
@@ -395,10 +509,13 @@ func (m *Manager) StopService(serviceURL string) error {
 		if err := m.NodeHandshake.stopRemoteService(serviceURL); err != nil {
 			return err
 		}
-		if !service.IsInproc() {
-			return m.topology.StopService(serviceURL)
+		// IPC and inproc stays in its process. Stop only halts the main handler.
+		// The manager socket remains so a later StartService can bring the handler back.
+		// A killed process is restarted by handshake, not by this stop.
+		if service.IsIpc() || service.IsInproc() {
+			return nil
 		}
-		return nil
+		return m.topology.StopService(serviceURL)
 	}
 
 	m.stopBackgroundHandshake()

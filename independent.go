@@ -488,6 +488,9 @@ func (independent *Independent) Start() error {
 		err = fmt.Errorf("cleanupInproc: %w", err)
 		goto errOccurred
 	}
+	if independent.ipcStarted == nil {
+		independent.ipcStarted = map[string]struct{}{}
+	}
 	if err = startIpcServices(tp, independent.manager, independent.ipcStarted, independent.mushroomURL); err != nil {
 		err = fmt.Errorf("startIpcServices(%s): %w", independent.mushroomURL, err)
 		goto errOccurred
@@ -564,6 +567,10 @@ func (independent *Independent) Stop() error {
 	var stopErr error
 	managerRunning := independent.manager != nil && independent.manager.Running()
 	if managerRunning {
+		independent.manager.StopBackgroundHandshake()
+		if err := stopInprocDeps(independent.topology(), independent.mushroomURL); err != nil {
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("stopInprocDeps(%s): %w", independent.mushroomURL, err))
+		}
 		if err := stopIpcServices(independent.topology(), independent.manager, independent.ipcStarted, independent.mushroomURL); err != nil {
 			stopErr = joinStopErrors(stopErr, fmt.Errorf("stopIpcServices(%s): %w", independent.mushroomURL, err))
 		}

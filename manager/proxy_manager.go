@@ -326,10 +326,10 @@ func (m *ProxyManager) StopService(serviceName string) error {
 	if err := m.NodeHandshake.stopRemoteService(serviceName); err != nil {
 		return err
 	}
-	if !service.IsInproc() {
-		return m.topology.StopService(serviceName)
+	if service.IsIpc() || service.IsInproc() {
+		return nil
 	}
-	return nil
+	return m.topology.StopService(serviceName)
 }
 
 func (m *ProxyManager) inprocServiceRecord(serviceName string) (topologyConfig.Service, bool, error) {
@@ -376,10 +376,25 @@ func (m *ProxyManager) onIsServiceRunning(req message.RequestInterface) message.
 	return req.Ok(datatype.New().Set("running", running))
 }
 
+func (m *ProxyManager) stopsSelf(serviceName string) bool {
+	if serviceName == "" || serviceName == m.serviceName {
+		return true
+	}
+	return strings.Contains(serviceName, "services[name:"+m.serviceName+"]")
+}
+
 func (m *ProxyManager) onStartService(req message.RequestInterface) message.ReplyInterface {
 	serviceName, err := req.RouteParameters().StringValue("service")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('service'): %v", err))
+	}
+
+	// The process and manager stayed up. Start only brings the main handler back.
+	if m.stopsSelf(serviceName) && m.running {
+		if err := m.proxyHandlersRequest(handlers.StartProxyHandlersCommand); err != nil {
+			return req.Fail(fmt.Sprintf("start proxy handlers: %v", err))
+		}
+		return req.Ok(datatype.New().Set("id", strconv.Itoa(os.Getpid())))
 	}
 
 	id, err := m.StartService(serviceName)
@@ -394,6 +409,15 @@ func (m *ProxyManager) onStopService(req message.RequestInterface) message.Reply
 	serviceName, err := req.RouteParameters().StringValue("service")
 	if err != nil {
 		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('service'): %v", err))
+	}
+
+	// A remote stop leaves the manager listening and the process running.
+	// HandlerStop unbinds the main socket. A later StartService calls StartHandler.
+	if m.stopsSelf(serviceName) {
+		if err := m.proxyHandlersRequest(handlers.StopProxyHandlersCommand); err != nil {
+			return req.Fail(fmt.Sprintf("stop proxy handlers: %v", err))
+		}
+		return req.Ok(datatype.New())
 	}
 
 	if err := m.StopService(serviceName); err != nil {

@@ -44,6 +44,7 @@ type ManagerInterface interface {
 	selfService() (config.Service, error)
 	PublicKey() string
 	IsServiceRunning(serviceURL string, attempts ...int) (bool, error)
+	StartService(serviceURL string) (string, error)
 	Running() bool
 }
 
@@ -59,6 +60,7 @@ type NodeHandshake struct {
 	// handshaked              bool
 	handshakeStop           chan struct{}
 	handshakeDone           sync.WaitGroup
+	handshakeDeps           sync.WaitGroup
 	handshakeBackgroundOnce sync.Once
 	handshakeInterval       time.Duration
 	// handshakeRequestTimeout, if > 0, overrides handshakeRequestTimeoutByProtocol for dependency
@@ -77,6 +79,22 @@ type outboundSecureItem struct {
 	EndpointPort string `json:"endpoint-port,omitempty"`
 }
 
+// managerDepURL turns a bare service name into the topology link handshake stores.
+func (m *NodeHandshake) managerDepURL(serviceURL string) string {
+	if _, err := mushroom.Parse(serviceURL); err == nil {
+		return serviceURL
+	}
+	tp := m.managerSelf.getTopologyClient()
+	if tp == nil {
+		return serviceURL
+	}
+	link, err := tp.GetLink(serviceURL)
+	if err != nil || link == "" {
+		return serviceURL
+	}
+	return link
+}
+
 // stopRemoteService stops serviceURL through a handshaked manager connection.
 // A secured connection with a client is told to stop. After the contexts are
 // scanned, a service that was not stopped returns permission denied or a
@@ -86,10 +104,11 @@ func (m *NodeHandshake) stopRemoteService(serviceURL string) error {
 		return fmt.Errorf("service %q was not stopped: security not yet established", serviceURL)
 	}
 
+	lookup := m.managerDepURL(serviceURL)
 	stopped := false
 	var blocked error
 	for contextURL := range m.topologyContexts {
-		dep := m.topologyContexts.getDep(contextURL, serviceURL)
+		dep := m.topologyContexts.getDep(contextURL, lookup)
 		if dep == nil || dep.managerCon == nil {
 			continue
 		}
@@ -102,9 +121,9 @@ func (m *NodeHandshake) stopRemoteService(serviceURL string) error {
 				continue
 			}
 			node := dep.managerCon.client
-			node.Timeout(probeTimeout(dep.protocol))
+			node.Timeout(m.effectiveHandshakeRequestTimeout(dep.protocol))
 			node.Attempt(2)
-			if err := node.StopService(serviceURL); err != nil {
+			if err := node.StopService(lookup); err != nil {
 				return fmt.Errorf("managerCon.StopService(%q): %w", serviceURL, err)
 			}
 			stopped = true
@@ -126,6 +145,98 @@ func (m *NodeHandshake) stopRemoteService(serviceURL string) error {
 			return blocked
 		}
 		return fmt.Errorf("service %q was not stopped: security not yet established", serviceURL)
+	}
+	return nil
+}
+
+// startRemoteService asks a handshaked dependency manager to start its main handler.
+func (m *NodeHandshake) startRemoteService(serviceURL string) (string, error) {
+	if m == nil {
+		return "", fmt.Errorf("service %q was not started: security not yet established", serviceURL)
+	}
+	lookup := m.managerDepURL(serviceURL)
+	var blocked error
+	for contextURL := range m.topologyContexts {
+		dep := m.topologyContexts.getDep(contextURL, lookup)
+		if dep == nil || dep.managerCon == nil {
+			continue
+		}
+		if dep.managerCon.status.Get() != STATUS_MANAGER_SECURED || dep.managerCon.client == nil {
+			if blocked == nil {
+				blocked = fmt.Errorf("service %q was not started: security not yet established", serviceURL)
+			}
+			continue
+		}
+		node := dep.managerCon.client
+		node.Timeout(m.effectiveHandshakeRequestTimeout(dep.protocol))
+		node.Attempt(2)
+		id, err := node.StartService(lookup)
+		if err != nil {
+			return "", fmt.Errorf("managerCon.StartService(%q): %w", serviceURL, err)
+		}
+		return id, nil
+	}
+	if blocked != nil {
+		return "", blocked
+	}
+	return "", fmt.Errorf("service %q was not started: security not yet established", serviceURL)
+}
+
+// depManagerDown reports that the dependency manager socket is gone.
+// An inproc timeout means a socket is still bound, so that manager is left alone.
+// An IPC timeout is a dead process: the socket file stays after the process exits.
+func (m *NodeHandshake) depManagerDown(depStatus *ServiceStatus) bool {
+	if m == nil || m.managerSelf == nil || depStatus == nil {
+		return false
+	}
+	tp := m.managerSelf.getTopologyClient()
+	if tp == nil {
+		return false
+	}
+	record, err := tp.Service(depStatus.serviceURL.As(mushroom.SERVICE).AsDereference().String())
+	if err != nil {
+		return false
+	}
+	if !record.IsIpc() && !record.IsInproc() {
+		return false
+	}
+	gone, err := managerBindGone(record)
+	return err == nil && gone
+}
+
+// restartUnreachableDep starts an IPC or inproc dependency whose manager socket is gone.
+// A dependency that is still answering is not restarted.
+func (m *NodeHandshake) restartUnreachableDep(depStatus *ServiceStatus) error {
+	if m == nil || depStatus == nil {
+		return fmt.Errorf("handshake dep is nil")
+	}
+	tp := m.managerSelf.getTopologyClient()
+	if tp == nil {
+		return fmt.Errorf("topology is nil")
+	}
+	record, err := tp.Service(depStatus.serviceURL.As(mushroom.SERVICE).AsDereference().String())
+	if err != nil {
+		return err
+	}
+	if !record.IsIpc() && !record.IsInproc() {
+		return fmt.Errorf("service %q is not ipc or inproc", record.Name)
+	}
+	gone, err := managerBindGone(record)
+	if err != nil {
+		return err
+	}
+	if !gone {
+		return fmt.Errorf("service %q manager is still bound", record.Name)
+	}
+	if _, err := m.managerSelf.StartService(record.Name); err != nil {
+		return err
+	}
+	if depStatus.managerCon != nil {
+		if depStatus.managerCon.client != nil {
+			_ = depStatus.managerCon.client.Close()
+			depStatus.managerCon.client = nil
+		}
+		depStatus.managerCon.status.Set(STATUS_MANAGER_UNSET)
 	}
 	return nil
 }
@@ -397,6 +508,8 @@ func (m *NodeHandshake) stopBackgroundHandshake() {
 	close(m.handshakeStop)
 	m.handshakeStop = nil
 	m.handshakeDone.Wait()
+	// Per-dependency goroutines outlive the background loop and can still restart a dep.
+	m.handshakeDeps.Wait()
 	m.handshakeBackgroundOnce = sync.Once{}
 	m.topologyContexts.closeManagerClients()
 	m.topologyContexts = newTopologyContexts() // clear out the topology context as well.
@@ -1175,7 +1288,7 @@ func (m *NodeHandshake) whitelistCaller(contextURL string, depStatus *ServiceSta
 	}
 	msg.Parameters.Set("signature", signature)
 
-	depStatus.managerCon.client.Timeout(probeTimeout(depStatus.protocol))
+	depStatus.managerCon.client.Timeout(m.effectiveHandshakeRequestTimeout(depStatus.protocol))
 
 	reply, err := depStatus.managerCon.client.Request(&msg)
 	if err != nil {
@@ -1545,6 +1658,13 @@ func (m *NodeHandshake) connectManager(contextURL string, depStatus *ServiceStat
 	if status == STATUS_MANAGER_UNSET || status == STATUS_MANAGER_NO_WHITELIST {
 		err := m.whitelistCaller(contextURL, depStatus)
 		if err != nil {
+			// A killed process never leaves UNSET, so a timeout here is the only
+			// signal to spawn it again. A manager that still answers is left to retry.
+			if managerUnreachable(err) && m.depManagerDown(depStatus) {
+				if restartErr := m.restartUnreachableDep(depStatus); restartErr == nil {
+					return nil
+				}
+			}
 			if errors.Is(err, message.ErrNoCurveKey) {
 				depStatus.managerCon.status.Set(STATUS_MANAGER_NOT_AUTH)
 				return m.connectManager(contextURL, depStatus)
@@ -1589,6 +1709,19 @@ func (m *NodeHandshake) connectManager(contextURL string, depStatus *ServiceStat
 		}
 	} else {
 		running, err := probeServiceRunning(depStatus.managerCon.client, depStatus.serviceURL, m.handshakeInterval*3/4)
+		if err != nil && managerUnreachable(err) && m.depManagerDown(depStatus) {
+			// The manager socket is gone. IPC and inproc dependencies are started again.
+			// A manager that answers running=false is a deliberate handler stop and is left alone.
+			if restartErr := m.restartUnreachableDep(depStatus); restartErr == nil {
+				return nil
+			}
+			if status == STATUS_MANAGER_ERR {
+				depStatus.managerCon.status.Tick()
+			} else {
+				depStatus.managerCon.status.Set(STATUS_MANAGER_ERR)
+			}
+			return fmt.Errorf("service %q is not running", depStatus.serviceURL.String())
+		}
 		if err != nil {
 			if errors.Is(err, message.ErrNoCurveKey) {
 				depStatus.managerCon.status.Set(STATUS_MANAGER_NOT_AUTH)
@@ -2567,7 +2700,9 @@ func (m *NodeHandshake) Handshake() error {
 				depStatus.managerCon.lockGoroutine = true
 				ctxURL := contextURL
 				dep := depStatus
+				m.handshakeDeps.Add(1)
 				go func() {
+					defer m.handshakeDeps.Done()
 					m.handshakeDep(ctxURL, dep)
 					if dep.managerCon != nil {
 						dep.managerCon.lockGoroutine = false

@@ -76,7 +76,25 @@ func NewInprocExtension() (*InprocTopologyService, error) {
 	if err := inprocTopology.Route(manager.StartService, inprocTopology.onStartService); err != nil {
 		return nil, fmt.Errorf("Route(%q): %w", manager.StartService, err)
 	}
+	if err := inprocTopology.Route(manager.StopService, inprocTopology.onStopService); err != nil {
+		return nil, fmt.Errorf("Route(%q): %w", manager.StopService, err)
+	}
 	return inprocTopology, nil
+}
+
+func (t *InprocTopologyService) onStopService(req RequestInterface) ReplyInterface {
+	serviceName, err := req.RouteParameters().StringValue("service")
+	if err != nil {
+		return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('service'): %v", err))
+	}
+	svc, ok := t.services[serviceName]
+	if !ok {
+		return req.Fail(fmt.Sprintf("inproc service %q is not registered", serviceName))
+	}
+	if err := svc.Stop(); err != nil {
+		return req.Fail(fmt.Sprintf("stopService(%q): %v", serviceName, err))
+	}
+	return req.Ok(NewKeyValue())
 }
 
 func (t *InprocTopologyService) onStartService(req RequestInterface) ReplyInterface {

@@ -639,25 +639,8 @@ func (setup *ProxySetup) Close() error {
 		return fmt.Errorf("proxy handlers setup interface is nil, please create this handlers setup using NewProxyHandlers(serviceName)")
 	}
 
-	for _, proxified := range setup.handlers {
-		if proxified == nil {
-			continue
-		}
-		if proxified.running {
-			if err := setup.stopProxyHandler(proxified); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := closeOutboundClients(proxified.outboundClients); err != nil {
-			return err
-		}
-		proxified.outboundClients = nil
-		if proxified.handler != nil {
-			if err := proxified.handler.Close(); err != nil {
-				return err
-			}
-		}
+	if err := setup.closeProxifiedHandlers(); err != nil {
+		return err
 	}
 
 	if err := setup.Interface.Close(); err != nil {
@@ -977,10 +960,40 @@ func (setup *ProxySetup) onStopProxyHandlers(req message.RequestInterface) messa
 }
 
 func (setup *ProxySetup) onCloseProxyHandlers(req message.RequestInterface) message.ReplyInterface {
+	// Close the proxified handlers before the reply so their sockets are free
+	// for a later Start. The setup socket itself closes after the reply is sent.
+	if err := setup.closeProxifiedHandlers(); err != nil {
+		return req.Fail(fmt.Sprintf("close proxy handlers: %v", err))
+	}
 	go func() {
-		_ = setup.Close()
+		if setup.Interface != nil {
+			_ = setup.Interface.Close()
+		}
+		setup.running = false
 	}()
 	return req.Ok(datatype.New())
+}
+
+// closeProxifiedHandlers releases every proxified handler socket.
+// A running handler is closed outright so its control socket is unbound.
+func (setup *ProxySetup) closeProxifiedHandlers() error {
+	for _, proxified := range setup.handlers {
+		if proxified == nil {
+			continue
+		}
+		if proxified.handler != nil {
+			if err := proxified.handler.Close(); err != nil {
+				return fmt.Errorf("proxified handler Close: %v", err)
+			}
+		}
+		proxified.wasStarted = false
+		proxified.running = false
+		if err := closeOutboundClients(proxified.outboundClients); err != nil {
+			return err
+		}
+		proxified.outboundClients = nil
+	}
+	return nil
 }
 
 func (setup *ProxySetup) startProxyHandler(proxified *ProxifiedHandler, controlTimeout time.Duration) error {
@@ -1018,7 +1031,15 @@ func (setup *ProxySetup) startProxyHandler(proxified *ProxifiedHandler, controlT
 			return fmt.Errorf("handler control.StartHandler: %v", err)
 		}
 	} else if err := proxified.handler.Start(); err != nil {
-		return fmt.Errorf("proxified handler Start: %v", err)
+		if !strings.Contains(err.Error(), "address already in use") {
+			return fmt.Errorf("proxified handler Start: %v", err)
+		}
+		// The previous control socket can still own the inproc name for a moment after Close.
+		_ = proxified.handler.Close()
+		time.Sleep(20 * time.Millisecond)
+		if err := proxified.handler.Start(); err != nil {
+			return fmt.Errorf("proxified handler Start: %v", err)
+		}
 	}
 	proxified.wasStarted = true
 	proxified.running = true
@@ -1030,14 +1051,18 @@ func (setup *ProxySetup) stopProxyHandler(proxified *ProxifiedHandler) error {
 	if proxified == nil || proxified.handler == nil {
 		return fmt.Errorf("No proxified handler was set, please call %s command to set it first", SetProxyHandlerCommand)
 	}
-	if err := setup.closeProxifiedHandler(proxified); err != nil {
-		return err
+	if !proxified.running {
+		return fmt.Errorf("proxified handler is not running")
 	}
-	if err := closeOutboundClients(proxified.outboundClients); err != nil {
-		return fmt.Errorf("outbound clients Close: %v", err)
+	controlClient, err := newHandlerControlClient(proxified.handler, time.Second)
+	if err != nil {
+		return fmt.Errorf("new handler control client: %v", err)
 	}
-	proxified.outboundClients = nil
-
+	defer controlClient.Close()
+	if err := controlClient.HandlerStop(); err != nil {
+		return fmt.Errorf("handler control.HandlerStop: %v", err)
+	}
+	proxified.running = false
 	return nil
 }
 
@@ -1102,10 +1127,15 @@ func (setup *ProxySetup) onSetProxyHandler(req message.RequestInterface) message
 			routes: make(map[string]ProxyHandleFunc),
 		}
 		setup.handlers[category] = proxified
-	} else if proxified.running {
-		if err := setup.stopProxyHandler(proxified); err != nil {
-			return req.Fail(fmt.Sprintf("stop proxy handler before set: %v", err))
+	}
+	// The previous handler owns the control socket for this endpoint.
+	// Replacing it without Close leaves that inproc name bound.
+	if proxified.handler != nil {
+		if err := proxified.handler.Close(); err != nil {
+			return req.Fail(fmt.Sprintf("close previous proxy handler: %v", err))
 		}
+		proxified.wasStarted = false
+		proxified.running = false
 	}
 	if len(proxified.routes) == 0 && len(setup.routes) == 0 {
 		return req.Fail(fmt.Sprintf("can not set a proxy since no proxy handle for `%s` or `default` for any command proxy handle is set", category))

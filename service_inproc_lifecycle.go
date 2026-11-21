@@ -3,7 +3,13 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
+	"github.com/noPerfection/datatype"
+	protocolClient "github.com/noPerfection/protocol/client"
+	"github.com/noPerfection/protocol/message"
+	"github.com/noPerfection/service/manager"
 	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/service/package_url"
 	"github.com/noPerfection/topology"
@@ -22,9 +28,14 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 
 	needToImport := make([]config.Service, 0)
 	needToStart := make([]config.Service, 0)
+	alreadyStarted := map[string]struct{}{}
 	services, err := tp.Services()
 	if err != nil {
 		return nil, fmt.Errorf("topology.Services: %w", err)
+	}
+	topologyRunning, topologyErr := manager.IsServiceRunning(InprocTopologyServiceName)
+	if topologyErr != nil {
+		topologyRunning = false
 	}
 	for _, service := range services {
 		if service.Name == serviceConfig.Name {
@@ -35,6 +46,15 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 		}
 		if service.Name == AiServiceName || service.Name == InprocTopologyServiceName {
 			continue
+		}
+		if topologyRunning {
+			if _, startErr := manager.StartService(service.Name); startErr == nil {
+				needToStart = append(needToStart, service)
+				alreadyStarted[service.Name] = struct{}{}
+				continue
+			} else if !strings.Contains(startErr.Error(), "not registered") {
+				return needToStart, fmt.Errorf("manager.StartService(%q): %w", service.Name, startErr)
+			}
 		}
 		pkgInfo, err := package_url.New(service.ModuleUrl)
 		if err != nil {
@@ -82,6 +102,9 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 		}
 		needToStart = append(needToStart, service)
 	}
+	if len(needToImport) == 0 && len(needToStart) > 0 && len(alreadyStarted) == len(needToStart) {
+		return needToStart, nil
+	}
 	if len(needToStart) == 0 && len(needToImport) == 0 {
 		return nil, nil
 	}
@@ -101,7 +124,7 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 		}
 	}
 
-	topologyRunning, err := manager.IsServiceRunning(InprocTopologyServiceName)
+	topologyRunning, err = manager.IsServiceRunning(InprocTopologyServiceName)
 	if err != nil {
 		return needToStart, fmt.Errorf("manager.IsServiceRunning(%q): %w", InprocTopologyServiceName, err)
 	}
@@ -130,6 +153,9 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 		return needToStart, NeedToRerun("imported inproc services into %s / %s; please re-run the code", serviceConfig.ModuleUrl, inprocTopologyFilename)
 	default:
 		for _, service := range needToStart {
+			if _, ok := alreadyStarted[service.Name]; ok {
+				continue
+			}
 			if _, err := manager.StartService(service.Name); err != nil {
 				return needToStart, fmt.Errorf("manager.StartService(%q): %w", service.Name, err)
 			}
@@ -143,6 +169,85 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 		}
 		return needToStart, nil
 	}
+}
+
+// stopInprocDeps stops inproc proxy and extension dependencies of serviceURL.
+// The inproc topology extension owns the registered instances.
+func stopInprocDeps(tp topology.TopologyInterface, serviceURL mushroom.TopologyURL) error {
+	if tp == nil {
+		return nil
+	}
+	serviceConfig, err := tp.Service(serviceURL.AsDereference().String())
+	if err != nil {
+		return fmt.Errorf("topology.Service('%s'): %w", serviceURL, err)
+	}
+	stopped := map[string]struct{}{}
+	var stopErr error
+	stopLink := func(link string) {
+		if link == "" {
+			return
+		}
+		parsed, err := mushroom.Parse(link)
+		if err != nil {
+			stopErr = joinStopErrors(stopErr, err)
+			return
+		}
+		dep, err := tp.Service(parsed.AsDereference().String())
+		if err != nil || !dep.IsInproc() {
+			return
+		}
+		if _, done := stopped[dep.Name]; done {
+			return
+		}
+		stopped[dep.Name] = struct{}{}
+		if err := stopRegisteredInprocService(dep.Name); err != nil {
+			stopErr = joinStopErrors(stopErr, fmt.Errorf("stop inproc %q: %w", dep.Name, err))
+		}
+	}
+	for _, dep := range serviceConfig.HandlerDeps {
+		for _, proxy := range dep.Proxies {
+			stopLink(proxy)
+		}
+		for _, extension := range dep.Extensions {
+			stopLink(extension)
+		}
+	}
+	for _, variant := range serviceConfig.Handlers {
+		handler, ok := variant.AsIndependentHandler()
+		if !ok {
+			continue
+		}
+		for _, dep := range handler.CommandDeps {
+			for _, proxy := range dep.Proxies {
+				stopLink(proxy)
+			}
+			for _, extension := range dep.Extensions {
+				stopLink(extension)
+			}
+		}
+	}
+	return stopErr
+}
+
+func stopRegisteredInprocService(name string) error {
+	socket, err := protocolClient.New(DefaultInprocTopologyEndpoint.Id, DefaultInprocTopologyEndpoint.Port, protocolClient.ReplierType)
+	if err != nil {
+		return err
+	}
+	defer socket.Close()
+	socket.Timeout(time.Second)
+	socket.Attempt(1)
+	reply, err := socket.Request(&message.Request{
+		Command:    manager.StopService,
+		Parameters: datatype.New().Set("service", name),
+	})
+	if err != nil {
+		return err
+	}
+	if !reply.IsOK() {
+		return fmt.Errorf("%s", reply.ErrorMessage())
+	}
+	return nil
 }
 
 // ensureAiExtension ensures that the ai extension is running and connected.

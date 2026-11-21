@@ -1,7 +1,6 @@
 package manager
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +21,24 @@ func probeTimeout(protocol string) time.Duration {
 	}
 	// For TCP use seconds.
 	return topology.DefaultTimeout
+}
+
+// managerBindGone reports that no manager is accepting connections for service.
+// Inproc connect fails immediately when nothing is bound. IPC keeps the socket
+// file after the process dies, so a timeout is the dead signal there.
+func managerBindGone(service config.Service) (bool, error) {
+	endpoint, err := ManagerEndpointForService(service)
+	if err != nil {
+		return false, err
+	}
+	// A live manager answers well inside a second. The short IPC probe timeout
+	// treats a busy manager as dead and handshake then restarts it.
+	_, probeErr := probeRemoteManagerTimeout(endpoint, service, service.Name, time.Second)
+	if probeErr == nil || managerProbeMeansUp(probeErr) {
+		return false, nil
+	}
+	// A missing inproc bind is reported as request-timeout by the replier client.
+	return managerUnreachable(probeErr), nil
 }
 
 func managerProbeTimeout(service config.Service) time.Duration {
@@ -80,9 +97,6 @@ func probeServiceRunning(node *topology.Client, serviceURL mushroom.TopologyURL,
 		Parameters: datatype.New().Set("service", serviceURL.As(mushroom.SERVICE).AsDereference().String()),
 	})
 	if err != nil {
-		if errors.Is(err, message.ErrReqTimeout) {
-			return false, nil
-		}
 		return false, err
 	}
 	if !running.IsOK() {

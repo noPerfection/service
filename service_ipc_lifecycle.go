@@ -91,13 +91,25 @@ func (lifecycle *ipcLifecycle) stopIpcService(url string, stoppedRefs map[string
 
 	if depService.IsIpc() && lifecycle.started != nil {
 		if _, started := lifecycle.started[depService.Name]; started {
-			if err := lifecycle.manager.StopService(depService.Name); err != nil {
+			if err := lifecycle.manager.StopService(depService.Name); err != nil && !ipcStopCanKillProcess(err) {
 				return fmt.Errorf("manager.StopService(%q): %w", depService.Name, err)
 			}
 		}
 	}
 
 	return lifecycle.stopIpcDepsFor(depService, stoppedRefs)
+}
+
+// ipcStopCanKillProcess reports a remote handler stop that did not land.
+// The spawned process is still stopped by StopAllSpawnedProcesses.
+func ipcStopCanKillProcess(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "security not yet established") ||
+		strings.Contains(msg, "request-timeout") ||
+		strings.Contains(msg, "connection refused")
 }
 
 func markIpcStarted(started map[string]struct{}, name string) map[string]struct{} {

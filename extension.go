@@ -536,6 +536,9 @@ func (ext *Extension) Stop() error {
 	}
 
 	var stopErr error
+	if ext.manager != nil {
+		ext.manager.StopBackgroundHandshake()
+	}
 	if err := stopIpcServices(ext.topology(), ext.manager, ext.ipcStarted, ext.mushroomURL); err != nil {
 		stopErr = joinStopErrors(stopErr, fmt.Errorf("stopIpcServices: %w", err))
 	}
