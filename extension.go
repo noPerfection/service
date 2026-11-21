@@ -296,6 +296,7 @@ func (ext *Extension) Start() error {
 	var npacAnyContextPushed bool
 	var notAddedLinks []string
 	var missingLinks []string
+	var handlersAdded bool
 	if err = npac.New().Start(); err != nil {
 		err = fmt.Errorf("npac.Start: %w", err)
 		goto errOccurred
@@ -376,6 +377,7 @@ func (ext *Extension) Start() error {
 		err = fmt.Errorf("addTopologyHandlers: %w", err)
 		goto errOccurred
 	}
+	handlersAdded = true
 
 	tp = ext.topology()
 	if err = tp.ValidateInprocServiceManager(); err != nil {
@@ -489,6 +491,13 @@ errOccurred:
 			closeErr := ext.manager.StopService(ext.mushroomURL.AsDereference().String())
 			if closeErr != nil {
 				err = fmt.Errorf("%v: manager.StopService: %w", err, closeErr)
+			}
+		}
+		// addTopologyHandlers registers Setup handlers before Setup.Start; clear them
+		// on any later failure so a subsequent Start is not "already exists".
+		if handlersAdded {
+			if closeErr := ext.Setup.Close(); closeErr != nil {
+				err = fmt.Errorf("%v: Setup.Close: %w", err, closeErr)
 			}
 		}
 	}

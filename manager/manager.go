@@ -594,6 +594,21 @@ func (m *Manager) registerOutboundContext(inboundURL, outboundURL mushroom.Topol
 	return publicKey, nil
 }
 
+func (m *Manager) ensureTopologyClient() error {
+	if m.topology != nil {
+		return nil
+	}
+	topologyClient, err := topology.NewClient()
+	if err != nil {
+		return fmt.Errorf("topology.NewClient: %w", err)
+	}
+	if m.curveSecretKey != "" {
+		topologyClient.Secure(m.curveSecretKey)
+	}
+	m.topology = topologyClient
+	return nil
+}
+
 func (m *Manager) setHandlerControls() error {
 	if m.topology == nil {
 		return fmt.Errorf("topology is nil")
@@ -628,6 +643,12 @@ func (m *Manager) setHandlerControls() error {
 // Start registers manager routes and connects handler controls for this service.
 // notAddedLinks are full topology links of dependencies that were not in the topology at allow time.
 func (m *Manager) Start(notAddedLinks []string) error {
+	// StopService closes the topology client; recreate it on a subsequent Start
+	// (same pattern as ProxyManager.Start).
+	if err := m.ensureTopologyClient(); err != nil {
+		return fmt.Errorf("ensureTopologyClient: %w", err)
+	}
+
 	if err := m.Interface.Route(IsServiceRunning, m.onIsServiceRunning); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, IsServiceRunning, err)
 	}

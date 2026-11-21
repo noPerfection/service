@@ -28,6 +28,7 @@ import (
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/manager"
 	"github.com/noPerfection/service/mushroom"
+	"github.com/noPerfection/topology"
 	topologyConfig "github.com/noPerfection/topology/config"
 	"github.com/stretchr/testify/require"
 )
@@ -317,6 +318,11 @@ func pnpChainBuildExtensionHost(t *testing.T, fx *pnpChainRealHostFixture) pnpHa
 	pnpChainSetExtensionMushroomURL(t, host, fx.configPath)
 	require.NoError(t, host.SetServiceConfig(hostCfg, hostCfg.Name))
 	pnpChainHostAlsoRegistersProxyConfigsExt(t, fx, host)
+	// Same as Independent/Proxy hosts: Start refuses handlers with no Route (2bc49ba1).
+	hostForward := func(req message.RequestInterface) message.ReplyInterface {
+		return req.Ok(datatype.New().Set("message", pnpChainHostForwardMessage))
+	}
+	require.NoError(t, host.Route(pnpCmdForward, hostForward, DefaultHandlerCategory))
 	return host
 }
 
@@ -487,6 +493,13 @@ func runPnPChainRealHostTest(t *testing.T, title string, buildHost func(t *testi
 			require.NoError(t, appConfig.SetHandler(proxyH, handlerURL))
 			require.NoError(t, appConfig.Save())
 			fixture.proxy2Main = newMain
+
+			// Push the file change into the live topology handler before proxy2 binds again.
+			// Otherwise peers keep the old main endpoint and re-secured outbounds miss the new port.
+			tp, err := topology.NewClient()
+			require.NoError(t, err)
+			require.NoError(t, tp.Reload())
+			_ = tp.Close()
 
 			require.NoError(t, fixture.proxy2.SetServiceConfig(pnpChainProxy2Config(
 				fixture.proxy2Name, newMain, fixture.proxy2Mgr, fixture.proxy2MgrPub, fixture.proxy2MgrSec, fixture.hostModuleURL,

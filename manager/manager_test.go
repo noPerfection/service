@@ -411,16 +411,18 @@ func TestStopServiceStopsConfiguredHandlersAndManagerSockets(t *testing.T) {
 	requireHandlersStopped(t, handlers)
 }
 
-func TestStartFailsWhenTopologyClientIsNil(t *testing.T) {
+func TestEnsureTopologyClientRecreatesWhenNil(t *testing.T) {
 	managerEndpoint := message.NewEndpoint(testEndpointID(t, "manager"), 0)
 	serviceURL, err := mushroom.Parse("*pkg:$?var=services[name:fake-service]")
 	require.NoError(t, err)
 	manager, err := New(serviceURL, managerEndpoint)
 	require.NoError(t, err)
+	require.NoError(t, manager.topology.Close())
 	manager.topology = nil
 
-	require.EqualError(t, manager.Start(nil), "setHandlerControls: topology is nil")
-	require.False(t, manager.Running())
+	// StopService clears topology; Start calls ensureTopologyClient to rebuild it.
+	require.NoError(t, manager.ensureTopologyClient())
+	require.NotNil(t, manager.topology)
 }
 
 func TestServiceNameValidation(t *testing.T) {

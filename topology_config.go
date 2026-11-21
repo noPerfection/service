@@ -253,6 +253,10 @@ func (tc *TopologyConfig) SetHandlerDeps(dep config.DepService, serviceURL ...st
 
 // addServiceConfigs adds the services missing in the topology.
 // Returns the full Mushroom links of the added services.
+//
+// When the service is already present (for example a topology stub with placeholder
+// endpoints), handlers from SetServiceConfig overwrite by category so Start binds the
+// real endpoints from code rather than the stub.
 func (tc *TopologyConfig) addServiceConfigs(tp topology.TopologyInterface) (map[string]struct{}, error) {
 	added := make(map[string]struct{})
 	for serviceURL, serviceConfig := range tc.serviceConfigs {
@@ -263,8 +267,11 @@ func (tc *TopologyConfig) addServiceConfigs(tp topology.TopologyInterface) (map[
 		if lookup == "" {
 			lookup = serviceURL
 		}
-		_, err := tp.Service(lookup)
+		existing, err := tp.Service(lookup)
 		if err == nil {
+			if err := applyHardcodedHandlers(tp, lookup, existing, serviceConfig); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if !errors.Is(err, config.ErrServiceNotFound) {
@@ -278,6 +285,34 @@ func (tc *TopologyConfig) addServiceConfigs(tp topology.TopologyInterface) (map[
 	}
 
 	return added, nil
+}
+
+// applyHardcodedHandlers writes SetServiceConfig handlers onto an existing topology
+// service. Parameters and other live fields on existing are left alone.
+func applyHardcodedHandlers(tp topology.TopologyInterface, lookup string, existing, hardcoded config.Service) error {
+	if len(hardcoded.Handlers) == 0 {
+		return nil
+	}
+	updated := false
+	for _, handler := range hardcoded.Handlers {
+		if existing.Type == config.ProxyType {
+			if proxyHandler, ok := handler.AsProxyHandler(); ok {
+				if proxyHandler.Outbounds == nil {
+					proxyHandler.Outbounds = map[string][]string{}
+				}
+				handler = proxyHandler
+			}
+		}
+		existing.SetHandler(handler, true)
+		updated = true
+	}
+	if !updated {
+		return nil
+	}
+	if err := tp.SetService(existing, serviceParentURL(lookup)...); err != nil {
+		return fmt.Errorf("topology.SetService(%q): %w", lookup, err)
+	}
+	return nil
 }
 
 // addHandlerConfigs adds handlers missing on their services.

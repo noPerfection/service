@@ -640,10 +640,14 @@ func TestPnPProxyUnit11HandlerAndCommandDep(t *testing.T) {
 		commandTarget := pnpUnit11ForwardTarget(t, commandName, pnpUnit11CmdGreeting)
 		require.Contains(t, commandTarget, "services[name:"+hostName+"]")
 
-		defaultChain := "handler-default-dep-host-greetings-reply"
+		// defaultOutbound picks the first OutboundURLs entry (commands sorted).
+		// With forward→command and greeting→host, that is the command proxy.
+		defaultChain := "handler-default-dep-command-greeting-dep-host-forward-reply"
 		defaultTargets := handlerConfig.Outbounds["default"]
-		if len(defaultTargets) > 0 && strings.Contains(defaultTargets[0], "services[name:"+commandName+"]") {
-			defaultChain = "handler-default-dep-command-greeting-dep-host-forward-reply"
+		if len(defaultTargets) > 0 && strings.Contains(defaultTargets[0], "services[name:"+hostName+"]") {
+			defaultChain = "handler-default-dep-host-greetings-reply"
+		} else if len(handlerConfig.Outbounds[pnpCmdForward]) == 0 {
+			defaultChain = "handler-default-dep-host-greetings-reply"
 		}
 		t.Logf("default outbounds: %v", defaultTargets)
 

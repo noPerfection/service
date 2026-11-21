@@ -478,6 +478,13 @@ func (s *ServiceStatus) setServiceOutbounds(routeKey string, outboundURL mushroo
 	}
 	routeKey = canonicalRouteKeyString(topo, routeKey)
 	outboundURL = canonicalTopologyURL(topo, outboundURL)
+	// Keep hmac/status across handshake retries. Replacing the entry regenerated
+	// secrets on every SecureInboundCon edge pass while the caller still had the
+	// old whitelist — access-denied on the next forward (unit 11 step 2).
+	if existing, ok := s.outbounds[routeKey]; ok && existing != nil {
+		existing.depURL = outboundURL
+		return existing
+	}
 	outbound := &OutboundConnection{
 		depURL: outboundURL,
 		status: ConnectionStatus{

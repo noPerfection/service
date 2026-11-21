@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -60,10 +59,14 @@ type ProxifiedHandler struct {
 	handlerSecret    string
 	handlerPublicKey string
 	outboundClients  map[string]outboundClient
-	routes           map[string]ProxyHandleFunc  // command => handleFunc; user can do whatever he wants
-	proxyConfig      topologyConfig.ProxyHandler // handler's information
-	running          bool
-	wasStarted       bool
+	// outboundCmdSecrets accumulates HMAC secrets per handler-link client key so
+	// SecureOutbounds for multiple commands (and peer restarts) keep every command
+	// whitelisted on the shared outbound client.
+	outboundCmdSecrets map[string]map[string]string
+	routes             map[string]ProxyHandleFunc  // command => handleFunc; user can do whatever he wants
+	proxyConfig        topologyConfig.ProxyHandler // handler's information
+	running            bool
+	wasStarted         bool
 }
 
 type outboundClient interface {
@@ -230,11 +233,21 @@ func (request *ProxyRequest) Forward(outbound ...string) (ProxyReply, error) {
 			return ProxyReply{}, err
 		}
 	}
+	// Outbound URLs are often handler links (no command). Keep the inbound command
+	// unless the URL encodes one, or the caller named a command via Forward(cmd).
 	if command := commandFromOutboundURL(request.outboundURL); command != "" {
 		request.Command = command
-	} else if !explicitTarget {
-		if command := configuredCommandForOutbound(proxified, request.outboundURL); command != "" {
-			request.Command = command
+	} else if explicitTarget && !strings.Contains(outbound[0], "pkg:") {
+		request.Command = outbound[0]
+	}
+	// Command-dep edges secure a target route command (e.g. greeting→host.forward).
+	// Outbound URLs are handler links, so rewrite to the sole secured command when
+	// the inbound command is not whitelisted on this client.
+	if secrets := proxified.outboundCmdSecrets[request.outboundURL]; len(secrets) == 1 {
+		if _, ok := secrets[request.Command]; !ok {
+			for cmd := range secrets {
+				request.Command = cmd
+			}
 		}
 	}
 
@@ -279,23 +292,6 @@ func commandFromOutboundURL(outboundURL string) string {
 		return ""
 	}
 	return parsed.AdditionalProps["command"]
-}
-
-func configuredCommandForOutbound(proxified *ProxifiedHandler, outboundURL string) string {
-	if proxified == nil || outboundURL == "" {
-		return ""
-	}
-	commands := make([]string, 0, len(proxified.proxyConfig.Outbounds))
-	for command, urls := range proxified.proxyConfig.Outbounds {
-		if slices.Contains(urls, outboundURL) {
-			commands = append(commands, command)
-		}
-	}
-	if len(commands) == 0 {
-		return ""
-	}
-	sort.Strings(commands)
-	return commands[0]
 }
 
 func proxyReplyFromReply(reply message.ReplyInterface) (ProxyReply, error) {
@@ -870,7 +866,8 @@ func (setup *ProxySetup) onRegisterHandlerOutbounds(req message.RequestInterface
 		if cmd == "" {
 			cmd = commandFromOutboundURL(outboundURL.String())
 		}
-		proxified.proxyConfig.SetOutbound(cmd, outboundURL.String())
+		// Match syncOutboundsInConfig / topology facade URLs: handler link without command.
+		proxified.proxyConfig.SetOutbound(cmd, outboundURL.HandlerLink().String())
 		routePublicKey = proxified.handlerPublicKey
 	} else if outboundServiceConfig.Type == topologyConfig.ExtensionType {
 		controlTimeout := controlTimeoutFromParams(req.RouteParameters(), time.Second)
@@ -1235,7 +1232,30 @@ func (setup *ProxySetup) ensureProxifiedOutboundClient(proxified *ProxifiedHandl
 	if proxified.outboundClients == nil {
 		proxified.outboundClients = make(map[string]outboundClient)
 	}
-	if client, ok := proxified.outboundClients[outboundURL.String()]; ok && client != nil {
+	// Key by handler link so it matches topology Outbounds and newOutboundClients.
+	clientKey := outboundURL.HandlerLink().String()
+	cmd := ""
+	if outboundURL.AdditionalProps != nil {
+		cmd = outboundURL.AdditionalProps["command"]
+	}
+	if proxified.outboundCmdSecrets == nil {
+		proxified.outboundCmdSecrets = make(map[string]map[string]string)
+	}
+	if cmd != "" && hmacSecret != "" {
+		if proxified.outboundCmdSecrets[clientKey] == nil {
+			proxified.outboundCmdSecrets[clientKey] = make(map[string]string)
+		}
+		proxified.outboundCmdSecrets[clientKey][cmd] = hmacSecret
+	}
+	if routeKey := outboundURL.String(); routeKey != clientKey {
+		if client, ok := proxified.outboundClients[routeKey]; ok && client != nil {
+			_ = client.Close()
+			delete(proxified.outboundClients, routeKey)
+		}
+	}
+	// Always rebuild so peer endpoint/port changes (crash recovery) are picked up;
+	// re-apply every cached command secret on the shared handler-link client.
+	if client, ok := proxified.outboundClients[clientKey]; ok && client != nil {
 		if err := client.Close(); err != nil {
 			return fmt.Errorf("client.Close: %w", err)
 		}
@@ -1253,11 +1273,14 @@ func (setup *ProxySetup) ensureProxifiedOutboundClient(proxified *ProxifiedHandl
 		client.Allow(allowKey)
 	}
 	client.Secure(proxified.handlerSecret)
-	cmd := outboundURL.AdditionalProps["command"]
-	client.Whitelist(cmd, hmacSecret)
+	for c, secret := range proxified.outboundCmdSecrets[clientKey] {
+		if err := client.Whitelist(c, secret); err != nil {
+			return fmt.Errorf("client.Whitelist(%q): %w", c, err)
+		}
+	}
 	setup.configureOutboundRequest(client)
 
-	proxified.outboundClients[outboundURL.String()] = client
+	proxified.outboundClients[clientKey] = client
 	return nil
 }
 
