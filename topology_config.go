@@ -46,20 +46,22 @@ func NewTopologyConfig(mushroomURL string) *TopologyConfig {
 	}
 }
 
-// If mushroom url is not set returns the mushroom url otherwise default one set at initiation
+// resolveServiceURL returns the explicit service identity when one is given.
+// A plain service name is kept as-is. A mushroom URL must be a service link
+// (a var resource path). With no argument, the identity set at construction is used.
 func (tc *TopologyConfig) resolveServiceURL(serviceURL ...string) (string, error) {
 	if len(serviceURL) > 1 {
 		return "", fmt.Errorf("too many mushroom urls")
 	}
 	if len(serviceURL) == 1 && serviceURL[0] != "" {
-		parsed, err := noPerfMushroom.Parse(serviceURL[0])
+		var soil mushroom.Soil
+		hypha, err := soil.Hypha(serviceURL[0])
 		if err != nil {
-			return "", fmt.Errorf("noPerfection/service/mushroom.Parse('%s'): %w", serviceURL[0], err)
+			return "", fmt.Errorf("mushroom.Hypha('%s'): %w", serviceURL[0], err)
 		}
-		if parsed.URL {
-			if !parsed.IsServiceExist() {
-				return "", fmt.Errorf("TopologyURL('%s').IsServiceExist() false", serviceURL[0])
-			}
+		parsed := noPerfMushroom.TopologyURL(hypha)
+		if parsed.URL && !parsed.IsServiceExist() {
+			return "", fmt.Errorf("TopologyURL('%s').IsServiceExist() false", serviceURL[0])
 		}
 
 		return serviceURL[0], nil

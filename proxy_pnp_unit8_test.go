@@ -363,7 +363,10 @@ func pnpChainBuildProxyHost(t *testing.T, fx *pnpChainRealHostFixture) pnpHandsh
 		pnpChainProxy2Config(fx.proxy2Name, fx.proxy2Main, fx.proxy2Mgr, fx.proxy2MgrPub, fx.proxy2MgrSec, fx.hostModuleURL),
 		fx.proxy2Name,
 	))
-	require.NoError(t, host.Route(pnpCmdForward, pnpHelloWorldHandler, DefaultHandlerCategory))
+	hostForward := func(req ProxyRequest) ProxyReply {
+		return ProxyReply{Reply: *req.Ok(datatype.New().Set("message", pnpChainHostForwardMessage)).(*Reply)}
+	}
+	require.NoError(t, host.Route(pnpCmdForward, hostForward, DefaultHandlerCategory))
 	return host
 }
 
