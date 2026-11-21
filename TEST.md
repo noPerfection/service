@@ -21,6 +21,23 @@ go test ./...
 | [`proxy_pnp_unit6_test.go`](./proxy_pnp_unit6_test.go) | PnP **unit 6**: same scenario, real started **Extension** downstream. |
 | [`proxy_pnp_unit7_test.go`](./proxy_pnp_unit7_test.go) | PnP **unit 7**: same scenario, rear **Proxy** downstream (`CommandDeps` on front). |
 
+### Extension plug-and-play
+
+Extensions are a **list** of co-available services (not a proxy chain). `ProxyFacade` / `GetProxyFacade` resolve one proxy hop; `ExtensionFacades` / `GetExtensionFacades` return every extension in the dep list.
+
+| File | Focus |
+| ---- | ----- |
+| [`ext_pnp_helpers_test.go`](./ext_pnp_helpers_test.go) | Shared fixtures (NewExt, Independent with `Extensions`, dial helpers). |
+| [`ext_pnp_unit1_test.go`](./ext_pnp_unit1_test.go) | Ext **unit 1**: Extension alone; host manager handshake imitated; outside denied. |
+| [`ext_pnp_unit2_test.go`](./ext_pnp_unit2_test.go) | Ext **unit 2**: real Independent — variant proxy baseline; variant extension via `handleFunc` + NPAC. |
+| [`ext_pnp_unit3_test.go`](./ext_pnp_unit3_test.go) | Ext **unit 3**: command dep `hello` → `[ext1, ext2]`; both available (list, not chain). |
+| [`ext_pnp_unit4_test.go`](./ext_pnp_unit4_test.go) | Ext **unit 4**: handler-dep vs command-dep availability matrix. |
+| [`ext_pnp_unit5_test.go`](./ext_pnp_unit5_test.go) | Ext **unit 5**: two handler-dep + two command-dep extensions; three Independent commands. |
+
+```bash
+go test -count=1 -run TestPnPExtUnit -v .
+```
+
 #### `TestPnPProxyUnit1`
 
 One isolated proxy with two routed commands on the main handler:

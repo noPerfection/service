@@ -536,8 +536,12 @@ func (m *Manager) managerControlClient() (*protocolClient.Control, error) {
 	return protocolClient.NewControl(controlEndpoint.Id, controlEndpoint.Port)
 }
 
-// registerOutboundContext whitelists in npac the outboundURL for the inboundURL.
-// The inboundURL must be in this manager.
+// registerOutboundContext secures one route between inboundURL (this service) and outboundURL (caller or target).
+// The inboundURL must belong to this manager.
+//
+// Proxies and independents register an outbound client toward outboundURL.
+// Extensions are a list of available services, not a chain: they whitelist the local
+// command for inbound callers and publish themselves in npac (no outbound to the caller).
 func (m *Manager) registerOutboundContext(inboundURL, outboundURL mushroom.TopologyURL, secret, outboundPublicKey string) (string, error) {
 	handlerCategory := inboundURL.HandlerLink().HandlerCategory()
 
@@ -555,7 +559,8 @@ func (m *Manager) registerOutboundContext(inboundURL, outboundURL mushroom.Topol
 		control.Attempt(1)
 		defer func() { _ = control.Close() }()
 	} else {
-		control, ok := m.handlerControls[handlerCategory]
+		var ok bool
+		control, ok = m.handlerControls[handlerCategory]
 		if !ok {
 			return "", fmt.Errorf("handler control of %s category is not found", handlerCategory)
 		}
@@ -568,6 +573,38 @@ func (m *Manager) registerOutboundContext(inboundURL, outboundURL mushroom.Topol
 	}
 
 	localCmd := inboundURL.AdditionalProps["command"]
+	self, err := m.selfService()
+	if err != nil {
+		return "", fmt.Errorf("selfService: %w", err)
+	}
+	if self.Type == config.ExtensionType {
+		if localCmd == "" {
+			return "", fmt.Errorf("extension route %q has no command", inboundURL)
+		}
+		if err := control.RequireWhitelist(localCmd, secret); err != nil {
+			return "", fmt.Errorf("control.RequireWhitelist(%q): %w", localCmd, err)
+		}
+		if outboundPublicKey != "" {
+			zap.AuthCurveAdd(inboundURL.As(mushroom.HANDLER).String(), outboundPublicKey)
+		}
+		extEndpoint, err := endpointForRouteURL(inboundURL.String(), m.topology)
+		if err != nil {
+			return "", fmt.Errorf("endpointForRouteURL(%q): %w", inboundURL, err)
+		}
+		autocontext := protocolClient.NewAutocontext()
+		if autocontext == nil {
+			return "", fmt.Errorf("failed to create npac autocontext")
+		}
+		defer func() { _ = autocontext.Close() }()
+		extHandlerURL := inboundURL.As(mushroom.HANDLER).String()
+		if err := autocontext.RegisterOutbound(extEndpoint, extHandlerURL, publicKey); err != nil {
+			if !strings.Contains(err.Error(), "already registered") {
+				return "", fmt.Errorf("npac.RegisterOutbound(%q): %w", extHandlerURL, err)
+			}
+		}
+		return publicKey, nil
+	}
+
 	cmd := outboundURL.AdditionalProps["command"]
 	endpoint, err := endpointForRouteURL(outboundURL.String(), m.topology)
 	if err != nil {

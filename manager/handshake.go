@@ -863,9 +863,13 @@ func (m *NodeHandshake) onSecureOutbounds(req message.RequestInterface) message.
 			break
 		}
 		// This service owns the source route. When that route is a proxy handler,
-		// stamp the command's outbound here rather than at the caller's start.
+		// stamp the command's outbound; when it is an extension handler, stamp the inbound.
 		if err := m.syncOutboundsInConfig(sourceURL, targetURL); err != nil {
 			firstErr = fmt.Errorf("syncOutboundsInConfig(sourceURL: %s, targetURL: %s): %w", sourceURL, targetURL, err)
+			break
+		}
+		if err := m.syncInboundsInConfig(sourceURL, targetURL); err != nil {
+			firstErr = fmt.Errorf("syncInboundsInConfig(sourceURL: %s, targetURL: %s): %w", sourceURL, targetURL, err)
 			break
 		}
 		pubKey, err := m.secureOneOutbound(contextURL, callerURL, item)
@@ -924,6 +928,46 @@ func (m *NodeHandshake) syncOutboundsInConfig(sourceURL, targetURL mushroom.Topo
 		return nil
 	}
 	if err := tp.SetHandler(proxyHandler, handlerURL); err != nil {
+		return fmt.Errorf("topology.SetHandler(%q): %w", handlerURL, err)
+	}
+	return nil
+}
+
+// syncInboundsInConfig writes this service's extension handler inbound list for one secured route.
+// The source route belongs to this service. Proxy and independent handlers are left unchanged.
+// Extensions are a list of allowed callers per command (todo 19 Inbounds map shape).
+func (m *NodeHandshake) syncInboundsInConfig(sourceURL, targetURL mushroom.TopologyURL) error {
+	if !sourceURL.IsRouteExist() {
+		return nil
+	}
+	command := ""
+	if sourceURL.AdditionalProps != nil {
+		command = sourceURL.AdditionalProps["command"]
+	}
+	if command == "" {
+		return nil
+	}
+
+	tp := m.managerSelf.getTopologyClient()
+	if tp == nil {
+		return fmt.Errorf("topology is nil")
+	}
+
+	sourceURL = canonicalTopologyURL(tp, sourceURL)
+	handlerURL := sourceURL.HandlerLink().AsDereference().String()
+	record, err := tp.Handler(handlerURL)
+	if err != nil {
+		return fmt.Errorf("topology.Handler(%q): %w", handlerURL, err)
+	}
+	extensionHandler, ok := record.AsExtensionHandler()
+	if !ok {
+		return nil
+	}
+	inboundURL := targetURL.HandlerLink().String()
+	if !extensionHandler.SetInbound(command, inboundURL) {
+		return nil
+	}
+	if err := tp.SetHandler(extensionHandler, handlerURL); err != nil {
 		return fmt.Errorf("topology.SetHandler(%q): %w", handlerURL, err)
 	}
 	return nil
@@ -1404,12 +1448,12 @@ func npacRegisterDepOutbound(tp topology.TopologyInterface, depURL string, comma
 	deref := depMushroomURL.AsDereference().String()
 	var facadeURL string
 	if len(command) > 0 && command[0] != "" {
-		facadeURL, err = tp.GetFacade(deref, command[0])
+		facadeURL, err = tp.GetProxyFacade(deref, command[0])
 	} else {
-		facadeURL, err = tp.GetFacade(deref)
+		facadeURL, err = tp.GetProxyFacade(deref)
 	}
 	if err != nil {
-		return fmt.Errorf("GetFacade(%q): %w", deref, err)
+		return fmt.Errorf("GetProxyFacade(%q): %w", deref, err)
 	}
 
 	autocontext := protocolClient.NewAutocontext()

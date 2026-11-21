@@ -48,8 +48,8 @@ func handlerDepProxyOutboundTargets(tp topology.TopologyInterface, serviceURL mu
 		if err != nil {
 			return "", nil, fmt.Errorf("mushroom.Parse('%s'): %w", proxies[proxyIndex+1], err)
 		}
-		outboundURL, err := tp.GetFacade(proxyMushroomURL.AsDereference().String())
-		return outboundURL, nil, fmt.Errorf("tp.GetFacade(%s): %w", proxyMushroomURL.AsDereference().String(), err)
+		outboundURL, err := tp.GetProxyFacade(proxyMushroomURL.AsDereference().String())
+		return outboundURL, nil, fmt.Errorf("tp.GetProxyFacade(%s): %w", proxyMushroomURL.AsDereference().String(), err)
 	}
 
 	commandOutbounds := make(map[string]string)
@@ -62,7 +62,7 @@ func handlerDepProxyOutboundTargets(tp topology.TopologyInterface, serviceURL mu
 		if err != nil {
 			return "", nil, fmt.Errorf("mushroom.Parse('%s'): %w", commandDep.Proxies[0], err)
 		}
-		outboundURL, err := tp.GetFacade(proxyMushroomURL.AsDereference().String(), route)
+		outboundURL, err := tp.GetProxyFacade(proxyMushroomURL.AsDereference().String(), route)
 		if err != nil {
 			return "", nil, fmt.Errorf("command %q first proxy: %w", route, err)
 		}
@@ -320,7 +320,7 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 			if err != nil {
 				return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
 			}
-			facadeURL, err := topologyConnection.topology().GetFacade(proxyMushroomURL.AsDereference().String())
+			facadeURL, err := topologyConnection.topology().GetProxyFacade(proxyMushroomURL.AsDereference().String())
 			if err != nil {
 				if serviceMissing(err) {
 					continue
@@ -346,7 +346,7 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 			if err != nil {
 				return fmt.Errorf("mushroom.Parse(%q): %w", extension, err)
 			}
-			facadeURL, err := topologyConnection.topology().GetFacade(extensionMushroomURL.AsDereference().String())
+			facadeURL, err := topologyConnection.topology().GetProxyFacade(extensionMushroomURL.AsDereference().String())
 			if err != nil {
 				if serviceMissing(err) {
 					continue
@@ -380,12 +380,12 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 				if err != nil {
 					return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
 				}
-				facadeURL, err := topologyConnection.topology().GetFacade(proxyMushroomURL.AsDereference().String(), dep.Name)
+				facadeURL, err := topologyConnection.topology().GetProxyFacade(proxyMushroomURL.AsDereference().String(), dep.Name)
 				if err != nil {
 					if serviceMissing(err) {
 						continue
 					}
-					return fmt.Errorf("GetFacade(%q): %w", proxyMushroomURL.AsDereference().String(), err)
+					return fmt.Errorf("GetProxyFacade(%q): %w", proxyMushroomURL.AsDereference().String(), err)
 				}
 				if err := registerFacade(facadeURL); err != nil {
 					return fmt.Errorf("Handlers[category: %q].CommandDeps[name: %q].Proxies[%q]: %w", handler.Category, dep.Name, proxy, err)
@@ -406,7 +406,7 @@ func npacRegisterOutbounds(topologyConnection *TopologyConnection, serviceURL mu
 				if err != nil {
 					return fmt.Errorf("mushroom.Parse(%q): %w", link, err)
 				}
-				facadeURL, err := topologyConnection.topology().GetFacade(extensionMushroomURL.AsDereference().String(), dep.Name)
+				facadeURL, err := topologyConnection.topology().GetProxyFacade(extensionMushroomURL.AsDereference().String(), dep.Name)
 				if err != nil {
 					if serviceMissing(err) {
 						continue
