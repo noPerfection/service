@@ -27,6 +27,8 @@ type (
 	ProxyReply         = handlers.ProxyReply
 	Request            = message.Request
 	Reply              = message.Reply
+	// KeyValue is the protocol parameter map type.
+	KeyValue = datatype.KeyValue
 )
 
 const (
@@ -53,8 +55,11 @@ var NewEndpoint = message.NewEndpoint
 var GenerateCurveKey = message.GenerateCurveKey
 var GenerateSecret = message.GenerateSecret
 
-// Alias for noPerfection/datatype.New, create map[string]any with helper functions.
+// NewKeyValue creates an empty parameter map (alias for datatype.New).
 var NewKeyValue = datatype.New
+
+// NewKeyValueFromString parses JSON into a KeyValue (alias for datatype.NewFromString).
+var NewKeyValueFromString = datatype.NewFromString
 
 // NewClient connects to a service handler. All parameters are optional.
 // Pass id (string), port (uint, uint64, or int), and handler type (HandlerType) in any order.
