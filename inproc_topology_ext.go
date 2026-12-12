@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 
+	ahmetsonMushroom "github.com/ahmetson/mushroom"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/manager"
-	"github.com/noPerfection/service/mushroom"
 	"github.com/noPerfection/service/package_url"
 )
 
@@ -23,7 +23,7 @@ var (
 	DefaultInprocTopologyManagerEndpoint = message.NewEndpoint(InprocTopologyServiceName+"_manager", 0)
 )
 
-// InprocTopologyService manages in-process services registered by service name.
+// InprocTopologyService manages in-process services registered by symbolic service name.
 type InprocTopologyService struct {
 	*Extension
 	services map[string]Service
@@ -109,43 +109,35 @@ func (t *InprocTopologyService) onStartService(req RequestInterface) ReplyInterf
 	return req.Ok(NewKeyValue().Set("id", id))
 }
 
-// SetService registers an in-process service instance for a topology mushroom URL.
-func (t *InprocTopologyService) SetService(url string, svc Service) error {
+// SetService registers an in-process service instance for a symbolic service name.
+func (t *InprocTopologyService) SetService(name string, svc Service) error {
 	if t == nil {
 		return fmt.Errorf("inproc topology is nil")
 	}
 	if svc == nil {
 		return fmt.Errorf("inproc service is nil")
 	}
-	if url == "" {
-		return fmt.Errorf("mushroom url is empty")
-	}
-
-	if _, err := t.setupTopologyConnection(); err != nil {
-		return fmt.Errorf("setupTopologyConnection: %w", err)
-	}
-
-	tp := t.topology()
-	if tp == nil {
-		return fmt.Errorf("topology is nil")
-	}
-
-	serviceLink, err := tp.GetLink(url)
+	symbolic, err := inprocServiceSymbolicName(name)
 	if err != nil {
-		return fmt.Errorf("topology.GetLink(%q): %w", url, err)
+		return err
 	}
-	mushroomURL, err := mushroom.Parse(serviceLink)
-	if err != nil {
-		return fmt.Errorf("mushroom.Parse(%q): %w", serviceLink, err)
-	}
-
-	serviceConfig, err := tp.Service(mushroomURL.AsDereference().String())
-	if err != nil {
-		return fmt.Errorf("topology.Service(%q): %w", mushroomURL.AsDereference().String(), err)
-	}
-
-	t.services[serviceConfig.Name] = svc
+	t.services[symbolic] = svc
 	return nil
+}
+
+func inprocServiceSymbolicName(name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("service name is empty")
+	}
+	var soil ahmetsonMushroom.Soil
+	hypha, err := soil.Hypha(name)
+	if err != nil {
+		return "", fmt.Errorf("soil.Hypha(%q): %w", name, err)
+	}
+	if hypha.URL {
+		return "", fmt.Errorf("service %q is a mushroom link, want symbolic name", name)
+	}
+	return hypha.Path, nil
 }
 
 // Start starts the inproc topology extension.
@@ -160,17 +152,6 @@ func (t *InprocTopologyService) startService(name string) (string, error) {
 	svc, ok := t.services[name]
 	if !ok {
 		return "", fmt.Errorf("inproc service %q is not registered", name)
-	}
-	tp := t.topology()
-	if tp == nil {
-		return "", fmt.Errorf("topology is nil")
-	}
-	serviceConfig, err := tp.Service(name)
-	if err != nil {
-		return "", fmt.Errorf("topology.Service(%q): %w", name, err)
-	}
-	if !serviceConfig.IsInproc() {
-		return "", fmt.Errorf("cannot start service %q: not inproc", serviceConfig.Name)
 	}
 	if err := svc.Start(); err != nil {
 		return "", err
