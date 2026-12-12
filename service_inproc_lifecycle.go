@@ -118,10 +118,17 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 		return needToStart, err
 	}
 
-	if len(needToImport) > 0 {
-		if err := UpdateInprocTopology(serviceConfig.ModuleUrl, needToImport); err != nil {
-			return needToStart, fmt.Errorf("UpdateInprocTopology: %w", err)
+	topologyVar := mainTopologyVarFromServiceConfig(serviceConfig)
+	inprocFileEdited := false
+	if len(needToStart) > 0 || topologyVar != "" {
+		var updateErr error
+		inprocFileEdited, updateErr = UpdateInprocTopology(serviceConfig.ModuleUrl, needToStart, topologyVar)
+		if updateErr != nil {
+			return needToStart, fmt.Errorf("UpdateInprocTopology: %w", updateErr)
 		}
+	}
+	if inprocFileEdited {
+		return needToStart, NeedToRerun("updated %s; please rebuild and re-run", inprocTopologyFilename)
 	}
 
 	topologyRunning, err = manager.IsServiceRunning(InprocTopologyServiceName)
@@ -138,7 +145,8 @@ func startInproc(tp topology.TopologyInterface, manager topology.NodeInterface, 
 		if contains {
 			return needToStart, fmt.Errorf("%w: did you change %s?", ErrInprocTopologyPresentNotRunning, inprocTopologyFilename)
 		}
-		mainEdited, err = EnsureStartInprocTopologyCall(serviceConfig.ModuleUrl, serviceConfig.Name)
+		mainAnchorVar := mainAnchorVarFromServiceConfig(serviceConfig)
+		mainEdited, err = EnsureStartInprocTopologyCall(serviceConfig.ModuleUrl, serviceConfig.Name, mainAnchorVar, topologyVar)
 		if err != nil {
 			return needToStart, fmt.Errorf("EnsureStartInprocTopologyCall: %w", err)
 		}
@@ -353,6 +361,13 @@ func cleanupInproc(tp topology.TopologyInterface, manager topology.NodeInterface
 	if serviceConfig.ModuleUrl == "" {
 		return fmt.Errorf("no mushroom url for service %q", serviceURL.AsDereference().String())
 	}
+	hostInfo, err := package_url.New(serviceConfig.ModuleUrl)
+	if err != nil {
+		return fmt.Errorf("package_url.New(%q): %w", serviceConfig.ModuleUrl, err)
+	}
+	if !hostInfo.IsMain() {
+		return nil
+	}
 
 	registered, err := getInprocServices(serviceConfig.ModuleUrl)
 	if err != nil {
@@ -479,4 +494,26 @@ func removeInprocTopologyExtension(tp topology.TopologyInterface, serviceConfig 
 		return nil
 	}
 	return nil
+}
+func mainAnchorVarFromServiceConfig(serviceConfig config.Service) string {
+	return serviceStringParameter(serviceConfig, config.MainAnchorVarParameter)
+}
+
+func mainTopologyVarFromServiceConfig(serviceConfig config.Service) string {
+	return serviceStringParameter(serviceConfig, config.MainTopologyVarParameter)
+}
+
+func serviceStringParameter(serviceConfig config.Service, key string) string {
+	if serviceConfig.Parameters == nil {
+		return ""
+	}
+	raw, ok := serviceConfig.Parameters[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(value)
 }

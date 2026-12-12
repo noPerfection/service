@@ -7,6 +7,7 @@ import (
 
 	"github.com/noPerfection/log"
 	"github.com/noPerfection/protocol/handler/npac"
+	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
 	"github.com/noPerfection/service/manager"
 	"github.com/noPerfection/service/mushroom"
@@ -114,6 +115,43 @@ func (proxy *Proxy) SetHandshakeInterval(interval time.Duration) {
 // Zero clears the override (protocol-based default applies).
 func (proxy *Proxy) SetHandshakeRequestTimeout(timeout time.Duration) {
 	proxy.pendingHandshakeRequestTimeout = timeout
+}
+
+func (proxy *Proxy) GetServiceConfig(serviceDeref string) (config.Service, error) {
+	tp := proxy.topology()
+	if tp == nil {
+		return config.Service{}, fmt.Errorf("topology is not configured")
+	}
+	return tp.Service(serviceDeref)
+}
+
+func (proxy *Proxy) DefaultManagerEndpoint() (message.Endpoint, error) {
+	serviceConfig, err := proxy.GetServiceConfig(proxy.dereference())
+	if err != nil {
+		return message.Endpoint{}, err
+	}
+	return manager.ManagerEndpointForService(serviceConfig)
+}
+
+func (proxy *Proxy) ServiceURL() (mushroom.TopologyURL, error) {
+	if proxy.mushroomURL.String() == "" {
+		return mushroom.TopologyURL{}, fmt.Errorf("service URL is not set")
+	}
+	return proxy.mushroomURL, nil
+}
+
+func (proxy *Proxy) GetHandshakeInterval() time.Duration {
+	if proxy.manager != nil {
+		return proxy.manager.GetHandshakeInterval()
+	}
+	return manager.DefaultHandshakeInterval()
+}
+
+func (proxy *Proxy) GetHandshakeRequestTimeout() time.Duration {
+	if proxy.manager != nil {
+		return proxy.manager.GetHandshakeRequestTimeout()
+	}
+	return manager.DefaultHandshakeRequestTimeout()
 }
 
 // Type returns the configuration type for a proxy service.

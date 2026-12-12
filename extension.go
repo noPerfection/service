@@ -7,6 +7,7 @@ import (
 
 	"github.com/noPerfection/log"
 	"github.com/noPerfection/protocol/handler/npac"
+	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
 	"github.com/noPerfection/service/manager"
 	"github.com/noPerfection/service/mushroom"
@@ -61,6 +62,47 @@ func (extension *Extension) SetHandshakeInterval(interval time.Duration) {
 // Zero clears the override (protocol-based default applies).
 func (extension *Extension) SetHandshakeRequestTimeout(timeout time.Duration) {
 	extension.pendingHandshakeRequestTimeout = timeout
+}
+
+func (extension *Extension) GetServiceConfig(serviceDeref string) (config.Service, error) {
+	tp := extension.topology()
+	if tp == nil {
+		return config.Service{}, fmt.Errorf("topology is not configured")
+	}
+	return tp.Service(serviceDeref)
+}
+
+func (extension *Extension) DefaultManagerEndpoint() (message.Endpoint, error) {
+	deref := extension.rawMushroomURL
+	if extension.mushroomURL.String() != "" {
+		deref = extension.mushroomURL.AsDereference().String()
+	}
+	serviceConfig, err := extension.GetServiceConfig(deref)
+	if err != nil {
+		return message.Endpoint{}, err
+	}
+	return manager.ManagerEndpointForService(serviceConfig)
+}
+
+func (extension *Extension) ServiceURL() (mushroom.TopologyURL, error) {
+	if extension.mushroomURL.String() == "" {
+		return mushroom.TopologyURL{}, fmt.Errorf("service URL is not set")
+	}
+	return extension.mushroomURL, nil
+}
+
+func (extension *Extension) GetHandshakeInterval() time.Duration {
+	if extension.manager != nil {
+		return extension.manager.GetHandshakeInterval()
+	}
+	return manager.DefaultHandshakeInterval()
+}
+
+func (extension *Extension) GetHandshakeRequestTimeout() time.Duration {
+	if extension.manager != nil {
+		return extension.manager.GetHandshakeRequestTimeout()
+	}
+	return manager.DefaultHandshakeRequestTimeout()
 }
 
 // NewExt returns an extension service instance.

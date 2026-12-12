@@ -48,6 +48,43 @@ var _ Service = (*Independent)(nil)
 // Follows pkg:golang/github.com/noPerfection/service?object=Service&root=no_perfection.go
 func (independent *Independent) isService() {}
 
+func (independent *Independent) GetServiceConfig(serviceDeref string) (config.Service, error) {
+	tp := independent.topology()
+	if tp == nil {
+		return config.Service{}, fmt.Errorf("topology is not configured")
+	}
+	return tp.Service(serviceDeref)
+}
+
+func (independent *Independent) DefaultManagerEndpoint() (message.Endpoint, error) {
+	serviceConfig, err := independent.GetServiceConfig(independent.dereference())
+	if err != nil {
+		return message.Endpoint{}, err
+	}
+	return manager.ManagerEndpointForService(serviceConfig)
+}
+
+func (independent *Independent) ServiceURL() (mushroom.TopologyURL, error) {
+	if independent.mushroomURL.String() == "" {
+		return mushroom.TopologyURL{}, fmt.Errorf("service URL is not set")
+	}
+	return independent.mushroomURL, nil
+}
+
+func (independent *Independent) GetHandshakeInterval() time.Duration {
+	if independent.manager != nil {
+		return independent.manager.GetHandshakeInterval()
+	}
+	return manager.DefaultHandshakeInterval()
+}
+
+func (independent *Independent) GetHandshakeRequestTimeout() time.Duration {
+	if independent.manager != nil {
+		return independent.manager.GetHandshakeRequestTimeout()
+	}
+	return manager.DefaultHandshakeRequestTimeout()
+}
+
 func (independent *Independent) AsIndependent() (*Independent, bool) {
 	if independent == nil {
 		return nil, false

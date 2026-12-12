@@ -35,6 +35,12 @@ type Service interface {
 	// Zero clears the override (protocol-based default applies).
 	SetHandshakeRequestTimeout(timeout time.Duration)
 
+	GetServiceConfig(serviceDeref string) (config.Service, error)
+	DefaultManagerEndpoint() (message.Endpoint, error)
+	ServiceURL() (mushroom.TopologyURL, error)
+	GetHandshakeInterval() time.Duration
+	GetHandshakeRequestTimeout() time.Duration
+
 	getRoutes(*config.Service, *config.DepService) ([]string, error)
 }
 

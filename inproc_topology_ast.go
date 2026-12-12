@@ -205,7 +205,10 @@ func mainBodyCallsStartInprocTopology(mainFn *ast.FuncDecl) bool {
 }
 
 // EnsureStartInprocTopologyCall inserts startInprocTopology() before the host service Start() in main.go.
-func EnsureStartInprocTopologyCall(hostModuleURL string, serviceName string) (mainEdited bool, err error) {
+// When mainAnchorVar is non-empty, it names the host service variable in main() instead of matching
+// service.New(serviceName) on the service package.
+// When topologyVar is non-empty, startInprocTopology is called with that main() variable.
+func EnsureStartInprocTopologyCall(hostModuleURL string, serviceName string, mainAnchorVar, topologyVar string) (mainEdited bool, err error) {
 	if hostModuleURL == "" {
 		return false, fmt.Errorf("host module url is empty")
 	}
@@ -222,18 +225,36 @@ func EnsureStartInprocTopologyCall(hostModuleURL string, serviceName string) (ma
 	if mainFn == nil || mainFn.Body == nil {
 		return false, fmt.Errorf("main() not found in host package")
 	}
-	if mainBodyCallsStartInprocTopology(mainFn) {
-		return false, nil
-	}
 	mainPath := host.fset.File(file.Pos()).Name()
+	if mainBodyCallsStartInprocTopology(mainFn) {
+		patched, patchErr := patchMainStartInprocTopologyCall(mainFn, topologyVar)
+		if patchErr != nil {
+			return false, patchErr
+		}
+		if !patched {
+			return false, nil
+		}
+		if err := writeGoFile(host.fset, file, mainPath); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 
 	servicePkg := serviceImportLocalName(host.files)
-	appIdent, err := hostAppIdentFromServiceConstructor(mainFn, servicePkg, serviceName, host.consts)
-	if err != nil {
-		if errors.Is(err, ErrDynamicServiceName) {
-			return false, fmt.Errorf("%w: please add startInprocTopology() before the host service Start() in %s", err, mainPath)
+	var appIdent string
+	if strings.TrimSpace(mainAnchorVar) != "" {
+		appIdent, err = hostAppIdentFromMainAnchorVar(mainFn, mainAnchorVar)
+		if err != nil {
+			return false, err
 		}
-		return false, err
+	} else {
+		appIdent, err = hostAppIdentFromServiceConstructor(mainFn, servicePkg, serviceName, host.consts)
+		if err != nil {
+			if errors.Is(err, ErrDynamicServiceName) {
+				return false, fmt.Errorf("%w: please add startInprocTopology() before the host service Start() in %s", err, mainPath)
+			}
+			return false, err
+		}
 	}
 
 	insertAt := insertIndexBeforeIdentStart(mainFn, appIdent)
@@ -241,7 +262,7 @@ func EnsureStartInprocTopologyCall(hostModuleURL string, serviceName string) (ma
 		return false, fmt.Errorf("host service %q Start() not found in main()", appIdent)
 	}
 
-	stmts := buildStartInprocTopologyStmts(mainFn, appIdent)
+	stmts := buildStartInprocTopologyStmts(mainFn, appIdent, topologyVar)
 	mainFn.Body.List = append(mainFn.Body.List[:insertAt], append(stmts, mainFn.Body.List[insertAt:]...)...)
 
 	if err := writeGoFile(host.fset, file, mainPath); err != nil {
@@ -301,6 +322,44 @@ func hostAppIdentFromServiceConstructor(mainFn *ast.FuncDecl, servicePkg, servic
 	return "", fmt.Errorf("host service constructor for %q not found in main()", serviceName)
 }
 
+func hostAppIdentFromMainAnchorVar(mainFn *ast.FuncDecl, anchorVar string) (string, error) {
+	anchorVar = strings.TrimSpace(anchorVar)
+	if mainFn == nil || mainFn.Body == nil {
+		return "", fmt.Errorf("main() body is nil")
+	}
+	if anchorVar == "" {
+		return "", fmt.Errorf("main anchor var is empty")
+	}
+	if !mainDeclaresIdent(mainFn, anchorVar) {
+		return "", fmt.Errorf("main-anchor-var %q not found in main()", anchorVar)
+	}
+	if insertIndexBeforeIdentStart(mainFn, anchorVar) >= len(mainFn.Body.List) {
+		return "", fmt.Errorf("main-anchor-var %q has no Start() call in main()", anchorVar)
+	}
+	return anchorVar, nil
+}
+
+func mainDeclaresIdent(mainFn *ast.FuncDecl, name string) bool {
+	if mainFn == nil || mainFn.Body == nil || name == "" {
+		return false
+	}
+	found := false
+	ast.Inspect(mainFn.Body, func(node ast.Node) bool {
+		stmt, ok := node.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for _, lhs := range stmt.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && id.Name == name {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
 func isHostServiceConstructor(name string) bool {
 	for _, constructor := range hostServiceConstructors {
 		if name == constructor {
@@ -355,8 +414,47 @@ func hasDynamicHostServiceConstructor(mainFn *ast.FuncDecl, servicePkg string) b
 	return found
 }
 
-func buildStartInprocTopologyStmts(mainFn *ast.FuncDecl, appIdent string) []ast.Stmt {
+func patchMainStartInprocTopologyCall(mainFn *ast.FuncDecl, topologyVar string) (patched bool, err error) {
+	topologyVar = strings.TrimSpace(topologyVar)
+	if mainFn == nil || mainFn.Body == nil || topologyVar == "" {
+		return false, nil
+	}
+	if !mainDeclaresIdent(mainFn, topologyVar) {
+		return false, fmt.Errorf("main-topology-var %q not found in main()", topologyVar)
+	}
+	patched = false
+	ast.Inspect(mainFn.Body, func(node ast.Node) bool {
+		ifStmt, ok := node.(*ast.IfStmt)
+		if !ok || ifStmt.Init == nil {
+			return true
+		}
+		assign, ok := ifStmt.Init.(*ast.AssignStmt)
+		if !ok || len(assign.Rhs) != 1 {
+			return true
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		ident, ok := call.Fun.(*ast.Ident)
+		if !ok || ident.Name != "startInprocTopology" {
+			return true
+		}
+		if len(call.Args) == 1 {
+			return false
+		}
+		call.Args = []ast.Expr{&ast.Ident{Name: topologyVar}}
+		patched = true
+		return false
+	})
+	return patched, nil
+}
+
+func buildStartInprocTopologyStmts(mainFn *ast.FuncDecl, appIdent, topologyVar string) []ast.Stmt {
 	startCall := &ast.CallExpr{Fun: &ast.Ident{Name: "startInprocTopology"}}
+	if strings.TrimSpace(topologyVar) != "" && mainDeclaresIdent(mainFn, topologyVar) {
+		startCall.Args = []ast.Expr{&ast.Ident{Name: topologyVar}}
+	}
 	ifStmt := &ast.IfStmt{
 		Init: &ast.AssignStmt{
 			Lhs: []ast.Expr{&ast.Ident{Name: "err"}},
@@ -775,8 +873,25 @@ func stmtCallsIdentStart(stmt ast.Stmt, ident string) bool {
 	return found
 }
 
-func ensureImportInFile(file *ast.File, importPath string) string {
-	localName := path.Base(importPath)
+func inprocImportLocalName(pkgInfo *package_url.PackageInfo) string {
+	if pkgInfo == nil {
+		return ""
+	}
+	files := pkgInfo.SourceFiles()
+	if len(files) > 0 {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, files[0], nil, parser.PackageClauseOnly)
+		if err == nil && file.Name != nil {
+			return file.Name.Name
+		}
+	}
+	base := path.Base(pkgInfo.ImportClause())
+	return strings.NewReplacer("-", "").Replace(base)
+}
+
+func ensureImportInFile(file *ast.File, pkgInfo *package_url.PackageInfo) string {
+	importPath := pkgInfo.ImportClause()
+	localName := inprocImportLocalName(pkgInfo)
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.IMPORT {
@@ -796,19 +911,25 @@ func ensureImportInFile(file *ast.File, importPath string) string {
 			}
 			return localName
 		}
-		gen.Specs = append(gen.Specs, &ast.ImportSpec{
+		importSpec := &ast.ImportSpec{
 			Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(importPath)},
-		})
+		}
+		if localName != path.Base(importPath) {
+			importSpec.Name = &ast.Ident{Name: localName}
+		}
+		gen.Specs = append(gen.Specs, importSpec)
 		return localName
 	}
 
+	newImport := &ast.ImportSpec{
+		Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(importPath)},
+	}
+	if localName != path.Base(importPath) {
+		newImport.Name = &ast.Ident{Name: localName}
+	}
 	importDecl := &ast.GenDecl{
-		Tok: token.IMPORT,
-		Specs: []ast.Spec{
-			&ast.ImportSpec{
-				Path: &ast.BasicLit{Kind: token.STRING, Value: strconv.Quote(importPath)},
-			},
-		},
+		Tok:   token.IMPORT,
+		Specs: []ast.Spec{newImport},
 	}
 	insertAt := 1
 	if len(file.Decls) == 0 {
@@ -817,6 +938,7 @@ func ensureImportInFile(file *ast.File, importPath string) string {
 	file.Decls = append(file.Decls[:insertAt], append([]ast.Decl{importDecl}, file.Decls[insertAt:]...)...)
 	return localName
 }
+
 const inprocTopologyFilename = "inproc_topology.go"
 
 const inprocTopologySkeleton = `// This file is managed by no perfection.
@@ -835,6 +957,37 @@ func startInprocTopology() error {
 	return inprocTopology.Start()
 }
 `
+
+const inprocTopologySkeletonWithPath = `// This file is managed by no perfection.
+package main
+
+import (
+	"github.com/noPerfection/service"
+)
+
+func startInprocTopology(topologyPath string) error {
+	inprocTopology, err := service.NewInprocExtension()
+	if err != nil {
+		return err
+	}
+	if err := inprocTopology.SetTopologyParams(map[string]any{
+		service.TopologyParamFilepath: topologyPath,
+	}); err != nil {
+		return err
+	}
+
+	return inprocTopology.Start()
+}
+`
+
+const inprocTopologyFuncPathParam = "topologyPath"
+
+func inprocTopologySkeletonSource(topologyVar string) string {
+	if strings.TrimSpace(topologyVar) != "" {
+		return inprocTopologySkeletonWithPath
+	}
+	return inprocTopologySkeleton
+}
 
 // getInprocServices returns resolved SetService names from the host's inproc_topology.go.
 func getInprocServices(hostModuleURL string) ([]string, error) {
@@ -894,7 +1047,7 @@ func RemoveInprocTopologyServices(hostModuleURL string, serviceNames []string) (
 	if err != nil {
 		return false, fmt.Errorf("loadHostPackage: %w", err)
 	}
-	file, filePath, err := loadInprocTopologyFile(host)
+	file, filePath, err := loadInprocTopologyFile(host, "")
 	if err != nil {
 		return false, err
 	}
@@ -1114,7 +1267,7 @@ func WriteInprocTopologyFile(hostModuleURL string, services []config.Service) er
 		return fmt.Errorf("loadHostPackage: %w", err)
 	}
 	filePath := filepath.Join(hostPackageDir(host), inprocTopologyFilename)
-	file, err := parser.ParseFile(host.fset, filePath, inprocTopologySkeleton, parser.ParseComments)
+	file, err := parser.ParseFile(host.fset, filePath, inprocTopologySkeletonSource(""), parser.ParseComments)
 	if err != nil {
 		return fmt.Errorf("parser.ParseFile(%q skeleton): %w", filePath, err)
 	}
@@ -1126,7 +1279,7 @@ func WriteInprocTopologyFile(hostModuleURL string, services []config.Service) er
 	if inprocVar == "" {
 		inprocVar = "inprocTopology"
 	}
-	if err := appendInprocTopologyServices(file, fn, host, inprocVar, services); err != nil {
+	if err := appendInprocTopologyServices(file, fn, host, inprocVar, services, ""); err != nil {
 		return err
 	}
 	return writeGoFile(host.fset, file, filePath)
@@ -1230,27 +1383,28 @@ func RemoveStartInprocTopologyCall(hostModuleURL string) (mainEdited bool, err e
 
 // UpdateInprocTopology adds imports, service constructors, and SetService calls
 // to the host main package's inproc_topology.go for each listed inproc service.
-func UpdateInprocTopology(hostModuleURL string, services []config.Service) error {
-	if len(services) == 0 {
-		return nil
+// When topologyVar is set, startInprocTopology(topologyPath) wiring is ensured for all legs.
+func UpdateInprocTopology(hostModuleURL string, services []config.Service, topologyVar string) (edited bool, err error) {
+	if len(services) == 0 && strings.TrimSpace(topologyVar) == "" {
+		return false, nil
 	}
 	if hostModuleURL == "" {
-		return fmt.Errorf("host module url is empty")
+		return false, fmt.Errorf("host module url is empty")
 	}
 
 	host, err := loadHostPackage(hostModuleURL)
 	if err != nil {
-		return fmt.Errorf("loadHostPackage: %w", err)
+		return false, fmt.Errorf("loadHostPackage: %w", err)
 	}
 
-	file, filePath, err := loadInprocTopologyFile(host)
+	file, filePath, err := loadInprocTopologyFile(host, topologyVar)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	fn := findFuncDecl(file, "startInprocTopology")
 	if fn == nil || fn.Body == nil {
-		return fmt.Errorf("%q: startInprocTopology not found", filePath)
+		return false, fmt.Errorf("%q: startInprocTopology not found", filePath)
 	}
 
 	inprocVar := inprocTopologyVarName(fn)
@@ -1258,23 +1412,38 @@ func UpdateInprocTopology(hostModuleURL string, services []config.Service) error
 		inprocVar = "inprocTopology"
 	}
 
-	added := false
+	if strings.TrimSpace(topologyVar) != "" {
+		pathEdited, pathErr := ensureInprocTopologyUsesTopologyPath(file, fn, inprocVar)
+		if pathErr != nil {
+			return false, pathErr
+		}
+		edited = pathEdited
+	}
+
+	pathParam := inprocTopologyPathParamName(topologyVar)
 	for _, svc := range services {
 		if inprocTopologyHasSetService(fn, svc.Name, host) {
 			continue
 		}
-		if err := appendInprocTopologyServices(file, fn, host, inprocVar, []config.Service{svc}); err != nil {
-			return err
+		if err := appendInprocTopologyServices(file, fn, host, inprocVar, []config.Service{svc}, pathParam); err != nil {
+			return false, err
 		}
-		added = true
+		edited = true
 	}
-	if !added {
-		return nil
+	if !edited {
+		return false, nil
 	}
-	return writeGoFile(host.fset, file, filePath)
+	return true, writeGoFile(host.fset, file, filePath)
 }
 
-func appendInprocTopologyServices(file *ast.File, fn *ast.FuncDecl, host *hostPackageAST, inprocVar string, services []config.Service) error {
+func inprocTopologyPathParamName(topologyVar string) string {
+	if strings.TrimSpace(topologyVar) == "" {
+		return ""
+	}
+	return inprocTopologyFuncPathParam
+}
+
+func appendInprocTopologyServices(file *ast.File, fn *ast.FuncDecl, host *hostPackageAST, inprocVar string, services []config.Service, pathParam string) error {
 	if file == nil || fn == nil || fn.Body == nil {
 		return fmt.Errorf("inproc topology function is nil")
 	}
@@ -1294,7 +1463,7 @@ func appendInprocTopologyServices(file *ast.File, fn *ast.FuncDecl, host *hostPa
 		if importPath == "" {
 			return fmt.Errorf("service %q has empty import clause", svc.Name)
 		}
-		localName := ensureImportInFile(file, importPath)
+		localName := ensureImportInFile(file, pkgInfo)
 		varName, err := nextInprocServiceVarName(localName, reservedVars)
 		if err != nil {
 			return fmt.Errorf("nextInprocServiceVarName(%q): %w", svc.Name, err)
@@ -1304,7 +1473,8 @@ func appendInprocTopologyServices(file *ast.File, fn *ast.FuncDecl, host *hostPa
 		if err != nil {
 			return fmt.Errorf("findServiceNameExpr(%q): %w", svc.Name, err)
 		}
-		newStmts = append(newStmts, buildInprocServiceNewStmts(localName, varName)...)
+		newFunc := inprocNewFuncName(pkgInfo)
+		newStmts = append(newStmts, buildInprocServiceNewStmts(localName, newFunc, varName, pathParam)...)
 		setServiceStmts = append(setServiceStmts, buildInprocSetServiceStmt(inprocVar, serviceNameExpr, varName))
 	}
 	if len(newStmts) == 0 && len(setServiceStmts) == 0 {
@@ -1361,7 +1531,7 @@ func stmtReferencesStartInprocTopology(stmt ast.Stmt) bool {
 	return found
 }
 
-func loadInprocTopologyFile(host *hostPackageAST) (*ast.File, string, error) {
+func loadInprocTopologyFile(host *hostPackageAST, topologyVar string) (*ast.File, string, error) {
 	if host == nil || host.info == nil {
 		return nil, "", fmt.Errorf("host package is nil")
 	}
@@ -1383,11 +1553,145 @@ func loadInprocTopologyFile(host *hostPackageAST) (*ast.File, string, error) {
 		return file, filePath, nil
 	}
 
-	file, err := parser.ParseFile(host.fset, filePath, inprocTopologySkeleton, parser.ParseComments)
+	file, err := parser.ParseFile(host.fset, filePath, inprocTopologySkeletonSource(topologyVar), parser.ParseComments)
 	if err != nil {
 		return nil, "", fmt.Errorf("parser.ParseFile(%q skeleton): %w", filePath, err)
 	}
 	return file, filePath, nil
+}
+
+func ensureInprocTopologyUsesTopologyPath(file *ast.File, fn *ast.FuncDecl, inprocVar string) (edited bool, err error) {
+	if fn == nil || fn.Body == nil {
+		return false, fmt.Errorf("startInprocTopology body is nil")
+	}
+	pathParam := inprocTopologyFuncPathParam
+	edited = ensureStartInprocTopologyPathParam(fn) || edited
+	if inprocVar != "" && !legHasSetTopologyParams(fn, inprocVar) {
+		insertAt := indexAfterServiceNewErrCheck(fn, inprocVar)
+		if insertAt < 0 {
+			return edited, fmt.Errorf("could not locate %q constructor in startInprocTopology", inprocVar)
+		}
+		stmt := buildSetTopologyParamsStmt(inprocVar, pathParam)
+		fn.Body.List = append(fn.Body.List[:insertAt], append([]ast.Stmt{stmt}, fn.Body.List[insertAt:]...)...)
+		edited = true
+	}
+	legVars := inprocServiceLegVarNames(fn, inprocVar)
+	for _, legVar := range legVars {
+		if legHasSetTopologyParams(fn, legVar) {
+			continue
+		}
+		insertAt := indexAfterServiceNewErrCheck(fn, legVar)
+		if insertAt < 0 {
+			continue
+		}
+		stmt := buildSetTopologyParamsStmt(legVar, pathParam)
+		fn.Body.List = append(fn.Body.List[:insertAt], append([]ast.Stmt{stmt}, fn.Body.List[insertAt:]...)...)
+		edited = true
+	}
+	if edited && file != nil {
+		_ = ensureImportInFile(file, mustServicePackageInfo())
+	}
+	return edited, nil
+}
+
+func mustServicePackageInfo() *package_url.PackageInfo {
+	info, err := package_url.New("pkg:golang/github.com/noPerfection/service")
+	if err != nil {
+		panic(err)
+	}
+	return info
+}
+
+func ensureStartInprocTopologyPathParam(fn *ast.FuncDecl) bool {
+	if fn == nil {
+		return false
+	}
+	if fn.Type.Params != nil && len(fn.Type.Params.List) > 0 {
+		return false
+	}
+	fn.Type.Params = &ast.FieldList{
+		List: []*ast.Field{{
+			Names: []*ast.Ident{{Name: inprocTopologyFuncPathParam}},
+			Type:  &ast.Ident{Name: "string"},
+		}},
+	}
+	return true
+}
+
+func inprocServiceLegVarNames(fn *ast.FuncDecl, skipVar string) []string {
+	if fn == nil || fn.Body == nil {
+		return nil
+	}
+	var names []string
+	seen := make(map[string]struct{})
+	for _, stmt := range fn.Body.List {
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) < 1 || len(assign.Rhs) < 1 {
+			continue
+		}
+		lhs, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok || lhs.Name == "" || lhs.Name == skipVar || lhs.Name == "err" {
+			continue
+		}
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		if _, ok := call.Fun.(*ast.SelectorExpr); !ok {
+			continue
+		}
+		if _, ok := seen[lhs.Name]; ok {
+			continue
+		}
+		seen[lhs.Name] = struct{}{}
+		names = append(names, lhs.Name)
+	}
+	return names
+}
+
+func indexAfterServiceNewErrCheck(fn *ast.FuncDecl, varName string) int {
+	if fn == nil || fn.Body == nil || varName == "" {
+		return -1
+	}
+	for i, stmt := range fn.Body.List {
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) < 1 {
+			continue
+		}
+		lhs, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok || lhs.Name != varName {
+			continue
+		}
+		if i+1 < len(fn.Body.List) {
+			return i + 2
+		}
+		return i + 1
+	}
+	return -1
+}
+
+func legHasSetTopologyParams(fn *ast.FuncDecl, legVar string) bool {
+	if fn == nil || fn.Body == nil || legVar == "" {
+		return false
+	}
+	found := false
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "SetTopologyParams" {
+			return true
+		}
+		recv, ok := sel.X.(*ast.Ident)
+		if !ok || recv.Name != legVar {
+			return true
+		}
+		found = true
+		return false
+	})
+	return found
 }
 
 func hostPackageDir(host *hostPackageAST) string {
@@ -1601,14 +1905,71 @@ func stmtHasSetServiceOn(stmt ast.Stmt, inprocVar string) bool {
 	return found
 }
 
-func buildInprocServiceNewStmts(localName, varName string) []ast.Stmt {
+func inprocNewFuncName(pkgInfo *package_url.PackageInfo) string {
+	for _, name := range inprocNewFuncCandidates(pkgInfo) {
+		if inprocPackageHasFunc(pkgInfo, name) {
+			return name
+		}
+	}
+	return "New"
+}
+
+func inprocNewFuncCandidates(pkgInfo *package_url.PackageInfo) []string {
+	var candidates []string
+	if pkgInfo != nil {
+		base := pkgInfo.PackageName()
+		if base != "" {
+			parts := strings.Split(base, "-")
+			for i, part := range parts {
+				if part == "" {
+					continue
+				}
+				parts[i] = strings.ToUpper(part[:1]) + part[1:]
+			}
+			candidates = append(candidates, "New"+strings.Join(parts, ""))
+		}
+	}
+	return append(candidates, "New")
+}
+
+func inprocPackageHasFunc(pkgInfo *package_url.PackageInfo, funcName string) bool {
+	if pkgInfo == nil || funcName == "" {
+		return false
+	}
+	files := pkgInfo.SourceFiles()
+	if len(files) == 0 {
+		return false
+	}
+	fset := token.NewFileSet()
+	for _, path := range files {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			continue
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Name == nil || fn.Recv != nil {
+				continue
+			}
+			if fn.Name.Name == funcName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func buildInprocServiceNewStmts(localName, newFunc, varName, pathParam string) []ast.Stmt {
+	if newFunc == "" {
+		newFunc = "New"
+	}
 	newCall := &ast.CallExpr{
 		Fun: &ast.SelectorExpr{
 			X:   &ast.Ident{Name: localName},
-			Sel: &ast.Ident{Name: "New"},
+			Sel: &ast.Ident{Name: newFunc},
 		},
 	}
-	return []ast.Stmt{
+	stmts := []ast.Stmt{
 		&ast.AssignStmt{
 			Lhs: []ast.Expr{&ast.Ident{Name: varName}, &ast.Ident{Name: "err"}},
 			Tok: token.DEFINE,
@@ -1624,6 +1985,51 @@ func buildInprocServiceNewStmts(localName, varName string) []ast.Stmt {
 				&ast.ReturnStmt{Results: []ast.Expr{&ast.Ident{Name: "err"}}},
 			}},
 		},
+	}
+	if pathParam != "" {
+		stmts = append(stmts, buildSetTopologyParamsStmt(varName, pathParam))
+	}
+	return stmts
+}
+
+func buildSetTopologyParamsStmt(legVar, pathParam string) ast.Stmt {
+	setCall := &ast.CallExpr{
+		Fun: &ast.SelectorExpr{
+			X:   &ast.Ident{Name: legVar},
+			Sel: &ast.Ident{Name: "SetTopologyParams"},
+		},
+		Args: []ast.Expr{
+			&ast.CompositeLit{
+				Type: &ast.MapType{
+					Key:   &ast.Ident{Name: "string"},
+					Value: &ast.Ident{Name: "any"},
+				},
+				Elts: []ast.Expr{
+					&ast.KeyValueExpr{
+						Key: &ast.SelectorExpr{
+							X:   &ast.Ident{Name: "service"},
+							Sel: &ast.Ident{Name: "TopologyParamFilepath"},
+						},
+						Value: &ast.Ident{Name: pathParam},
+					},
+				},
+			},
+		},
+	}
+	return &ast.IfStmt{
+		Init: &ast.AssignStmt{
+			Lhs: []ast.Expr{&ast.Ident{Name: "err"}},
+			Tok: token.DEFINE,
+			Rhs: []ast.Expr{setCall},
+		},
+		Cond: &ast.BinaryExpr{
+			X:  &ast.Ident{Name: "err"},
+			Op: token.NEQ,
+			Y:  &ast.Ident{Name: "nil"},
+		},
+		Body: &ast.BlockStmt{List: []ast.Stmt{
+			&ast.ReturnStmt{Results: []ast.Expr{&ast.Ident{Name: "err"}}},
+		}},
 	}
 }
 

@@ -274,6 +274,16 @@ func NewHandshake(serviceURL mushroom.TopologyURL, managerSelf ManagerInterface)
 	return h, nil
 }
 
+// DefaultHandshakeInterval returns the default background handshake period.
+func DefaultHandshakeInterval() time.Duration {
+	return defaultHandshakeInterval
+}
+
+// ResolveHandshakeInterval validates a handshake interval or returns the default when none is given.
+func ResolveHandshakeInterval(interval ...time.Duration) (time.Duration, error) {
+	return resolveHandshakeInterval(interval...)
+}
+
 func resolveHandshakeInterval(interval ...time.Duration) (time.Duration, error) {
 	if len(interval) > 1 {
 		return 0, fmt.Errorf("SetHandshakeInterval: expected at most one interval")
@@ -619,9 +629,20 @@ func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.
 		return req.Fail("signature is required")
 	}
 
+	hostDeref := m.serviceURL.As(mushroom.SERVICE).AsDereference().String()
+	hostService, hostErr := tp.Service(hostDeref)
+
 	storedPublicKey, err := getPublicKeyFromConfig(callerURL.String(), tp)
 	if err != nil {
-		return req.Fail(fmt.Sprintf("getPublicKeyFromConfig: %v", err))
+		if hostErr == nil {
+			if pk, ok := mushroom.PublicKeyFromAllowedManagerLink(&hostService, callerURL.String()); ok {
+				storedPublicKey = pk
+				err = nil
+			}
+		}
+		if err != nil {
+			return req.Fail(fmt.Sprintf("getPublicKeyFromConfig: %v", err))
+		}
 	}
 
 	delete(req.RouteParameters(), "signature")
@@ -637,9 +658,14 @@ func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.
 		return req.Fail("hmac-secret is required")
 	}
 
+	callerAllowed := false
+	if hostErr == nil {
+		_, callerAllowed = mushroom.PublicKeyFromAllowedManagerLink(&hostService, callerURL.String())
+	}
+
 	// If its dependency to dependency in the context of another service, then we need to update status to secured
 	// Caller is not the context. Keepalive only a client-less manager connection for this caller.
-	if !contextURL.Equal(callerURL, mushroom.HANDLER) {
+	if !callerAllowed && !contextURL.Equal(callerURL, mushroom.HANDLER) {
 		hash, err := req.RouteParameters().StringValue("computed-hash")
 		if err != nil {
 			return req.Fail(fmt.Sprintf("req.RouteParameters().StringValue('computed-hash'): %v", err))
@@ -671,6 +697,27 @@ func (m *NodeHandshake) onWhitelistCaller(req message.RequestInterface) message.
 	}
 
 	return req.Ok()
+}
+
+func (m *NodeHandshake) onHandshakeStatus(req message.RequestInterface) message.ReplyInterface {
+	contextURL, callerURL, err := getServiceUrls(req)
+	if err != nil {
+		return req.Fail(fmt.Sprintf("getServiceUrls(): %v", err))
+	}
+
+	var status ServiceStatusMsg
+	if contextURL.Equal(callerURL, mushroom.HANDLER) {
+		status = ServiceStatusMsg{}
+	} else {
+		depStatus := m.topologyContexts.getDep(contextURL.String(), callerURL.As(mushroom.HANDLER))
+		if depStatus != nil {
+			if msg := depStatus.toMsg(); msg != nil {
+				status = *msg
+			}
+		}
+	}
+
+	return req.Ok(datatype.New().Set("dep-status", status))
 }
 
 func (m *NodeHandshake) onEvaluateStatus(req message.RequestInterface) message.ReplyInterface {

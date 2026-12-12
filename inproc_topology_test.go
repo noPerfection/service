@@ -283,7 +283,9 @@ func New() (*Service, error) { return &Service{}, nil }
 		ModuleUrl: fmt.Sprintf("pkg:golang/example.com/inproc-host#services/proxy?root=%s", dir),
 	}}
 
-	require.NoError(t, UpdateInprocTopology(hostURL, services))
+	edited, err := UpdateInprocTopology(hostURL, services, "")
+	require.NoError(t, err)
+	require.True(t, edited)
 
 	topologyPath := filepath.Join(mainDir, "inproc_topology.go")
 	content, err := os.ReadFile(topologyPath)
@@ -343,10 +345,14 @@ func startInprocTopology() error {
 		ModuleUrl: fmt.Sprintf("pkg:golang/example.com/inproc-host#services/proxy?root=%s", dir),
 	}}
 
-	require.NoError(t, UpdateInprocTopology(hostURL, services))
+	edited, err := UpdateInprocTopology(hostURL, services, "")
+	require.NoError(t, err)
+	require.False(t, edited)
 	before, err := os.ReadFile(filepath.Join(mainDir, "inproc_topology.go"))
 	require.NoError(t, err)
-	require.NoError(t, UpdateInprocTopology(hostURL, services))
+	edited2, err := UpdateInprocTopology(hostURL, services, "")
+	require.NoError(t, err)
+	require.False(t, edited2)
 	after, err := os.ReadFile(filepath.Join(mainDir, "inproc_topology.go"))
 	require.NoError(t, err)
 	require.Equal(t, string(before), string(after))
@@ -378,7 +384,7 @@ func main() {
 `), 0o644))
 
 	hostURL := fmt.Sprintf("pkg:golang/example.com/inproc-host#/cmd/host?root=%s&main=true", dir)
-	edited, err := EnsureStartInprocTopologyCall(hostURL, "hello-world")
+	edited, err := EnsureStartInprocTopologyCall(hostURL, "hello-world", "", "")
 	require.NoError(t, err)
 	require.True(t, edited)
 
@@ -387,6 +393,38 @@ func main() {
 	got := string(content)
 	require.Contains(t, got, "if err := startInprocTopology(); err != nil")
 	require.True(t, strings.Index(got, "startInprocTopology()") < strings.Index(got, "app.Start()"))
+}
+
+func TestEnsureStartInprocTopologyCall_MainAnchorVar(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/inproc-host\n\ngo 1.25\n"), 0o644))
+	mainDir := filepath.Join(dir, "cmd", "host")
+	require.NoError(t, os.MkdirAll(mainDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(mainDir, "main.go"), []byte(`package main
+
+import "example.com/inproc-host/body/hello"
+
+func main() {
+	hostBody, err := hello.NewHello()
+	if err != nil {
+		panic(err)
+	}
+	if err := hostBody.Start(); err != nil {
+		panic(err)
+	}
+}
+`), 0o644))
+
+	hostURL := fmt.Sprintf("pkg:golang/example.com/inproc-host#/cmd/host?root=%s&main=true", dir)
+	edited, err := EnsureStartInprocTopologyCall(hostURL, "hello-world", "hostBody", "")
+	require.NoError(t, err)
+	require.True(t, edited)
+
+	content, err := os.ReadFile(filepath.Join(mainDir, "main.go"))
+	require.NoError(t, err)
+	got := string(content)
+	require.Contains(t, got, "if err := startInprocTopology(); err != nil")
+	require.True(t, strings.Index(got, "startInprocTopology()") < strings.Index(got, "hostBody.Start()"))
 }
 
 func TestHostMainSourceContains_IgnoresCommentedCall(t *testing.T) {
@@ -430,7 +468,7 @@ func main() {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/inproc-host\n\ngo 1.25\n"), 0o644))
 
 	hostURL := fmt.Sprintf("pkg:golang/example.com/inproc-host#/cmd/host?root=%s&main=true", dir)
-	edited, err := EnsureStartInprocTopologyCall(hostURL, "main")
+	edited, err := EnsureStartInprocTopologyCall(hostURL, "main", "", "")
 	require.NoError(t, err)
 	require.True(t, edited)
 }
@@ -496,7 +534,7 @@ func main() {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/inproc-host\n\ngo 1.25\n"), 0o644))
 
 	hostURL := fmt.Sprintf("pkg:golang/example.com/inproc-host#/cmd/host?root=%s&main=true", dir)
-	edited, err := EnsureStartInprocTopologyCall(hostURL, "hello-world")
+	edited, err := EnsureStartInprocTopologyCall(hostURL, "hello-world", "", "")
 	require.NoError(t, err)
 	require.True(t, edited)
 

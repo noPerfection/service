@@ -133,6 +133,22 @@ func (m *ProxyManager) SetHandshakeRequestTimeout(timeout time.Duration) {
 	m.pendingHandshakeRequestTimeout = timeout
 }
 
+// GetHandshakeInterval returns the effective background handshake interval.
+func (m *ProxyManager) GetHandshakeInterval() time.Duration {
+	if m == nil || m.NodeHandshake == nil {
+		return DefaultHandshakeInterval()
+	}
+	return m.NodeHandshake.handshakeInterval
+}
+
+// GetHandshakeRequestTimeout returns the effective per-request handshake RPC timeout.
+func (m *ProxyManager) GetHandshakeRequestTimeout() time.Duration {
+	if m == nil || m.NodeHandshake == nil {
+		return DefaultHandshakeRequestTimeout()
+	}
+	return m.NodeHandshake.effectiveHandshakeRequestTimeout("")
+}
+
 func proxyManagerWhitelistCommands() []string {
 	return []string{
 		IsServiceRunning,

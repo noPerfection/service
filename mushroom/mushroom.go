@@ -211,6 +211,19 @@ func (t TopologyURL) ResourcePublicKey() TopologyURL {
 	return TopologyURL(pubKeyHypha)
 }
 
+// PublicKeyFromAllowedManagerLink returns the public key stored under parameters.allowed
+// for a manager link on the host service.
+func PublicKeyFromAllowedManagerLink(host *config.Service, managerLink string) (string, bool) {
+	entryMap := AllowedKeyValues(host, config.ServiceManagerCategory)
+	if entryMap == nil {
+		return "", false
+	}
+	if pk, ok := entryMap[managerLink].(string); ok && pk != "" {
+		return pk, true
+	}
+	return "", false
+}
+
 func AllowedKeyValues(depService *config.Service, categories ...string) map[string]any {
 	if depService.Parameters == nil {
 		return nil

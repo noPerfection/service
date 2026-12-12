@@ -121,6 +121,10 @@ func (t *InprocTopologyService) SetService(url string, svc Service) error {
 		return fmt.Errorf("mushroom url is empty")
 	}
 
+	if _, err := t.setupTopologyConnection(); err != nil {
+		return fmt.Errorf("setupTopologyConnection: %w", err)
+	}
+
 	tp := t.topology()
 	if tp == nil {
 		return fmt.Errorf("topology is nil")

@@ -46,6 +46,10 @@ const (
 	AnyCmd                 = message.Any
 	DefaultHandlerCategory = handlers.DefaultHandlerCategory
 	ServiceManagerCategory = topologyConfig.ServiceManagerCategory
+	// MainAnchorVarParameter is the topology service Parameters key for host main() anchor var.
+	MainAnchorVarParameter = topologyConfig.MainAnchorVarParameter
+	// MainTopologyVarParameter names the host main() variable passed to startInprocTopology.
+	MainTopologyVarParameter = topologyConfig.MainTopologyVarParameter
 )
 
 // Alias for noPerfection/protocol/message.NewEndpoint

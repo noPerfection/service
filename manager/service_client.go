@@ -59,6 +59,11 @@ func handlerControlTimeout(service config.Service) time.Duration {
 	return managerProbeTimeout(service) * 2
 }
 
+// DefaultHandshakeRequestTimeout is the default per-request timeout for handshake RPCs.
+func DefaultHandshakeRequestTimeout() time.Duration {
+	return handshakeRequestTimeoutByProtocol("")
+}
+
 // handshakeRequestTimeoutByProtocol covers callee onWhitelistCaller work across multiple handler control/setup round-trips.
 func handshakeRequestTimeoutByProtocol(protocol string) time.Duration {
 	timeout := probeTimeout(protocol)

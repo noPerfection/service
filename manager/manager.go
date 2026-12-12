@@ -32,6 +32,7 @@ const (
 	// It is intentionally excluded from RequireWhitelist enforcement.
 	WhitelistCaller     = "whitelist-caller"
 	EvaluateStatus      = "evaluate-status"
+	HandshakeStatus     = "handshake-status"
 	SecureOutbounds     = "secure-outbounds"
 	SecureInbounds      = "secure-inbounds"
 	SecureOutboundEdges = "secure-outbound-edges"
@@ -193,6 +194,22 @@ func (m *Manager) SetHandshakeRequestTimeout(timeout time.Duration) {
 	m.pendingHandshakeRequestTimeout = timeout
 }
 
+// GetHandshakeInterval returns the effective background handshake interval.
+func (m *Manager) GetHandshakeInterval() time.Duration {
+	if m == nil || m.NodeHandshake == nil {
+		return DefaultHandshakeInterval()
+	}
+	return m.NodeHandshake.handshakeInterval
+}
+
+// GetHandshakeRequestTimeout returns the effective per-request handshake RPC timeout.
+func (m *Manager) GetHandshakeRequestTimeout() time.Duration {
+	if m == nil || m.NodeHandshake == nil {
+		return DefaultHandshakeRequestTimeout()
+	}
+	return m.NodeHandshake.effectiveHandshakeRequestTimeout("")
+}
+
 // StopBackgroundHandshake stops the dependency handshake so a shutdown does not
 // restart a dependency that this process is in the middle of stopping.
 func (m *Manager) StopBackgroundHandshake() {
@@ -210,6 +227,7 @@ func managerWhitelistCommands() []string {
 		Service,
 		Services,
 		EvaluateStatus,
+		HandshakeStatus,
 		SecureOutbounds,
 		SecureInbounds,
 		SecureOutboundEdges,
@@ -823,6 +841,9 @@ func (m *Manager) Start(notAddedLinks []string) error {
 	}
 	if err := m.Interface.Route(EvaluateStatus, m.NodeHandshake.onEvaluateStatus); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, EvaluateStatus, err)
+	}
+	if err := m.Interface.Route(HandshakeStatus, m.NodeHandshake.onHandshakeStatus); err != nil {
+		return fmt.Errorf(`handler.Route("%s"): %w`, HandshakeStatus, err)
 	}
 	if err := m.Interface.Route(SecureOutbounds, m.NodeHandshake.onSecureOutbounds); err != nil {
 		return fmt.Errorf(`handler.Route("%s"): %w`, SecureOutbounds, err)
