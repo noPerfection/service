@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/noPerfection/log"
+	protocolHandler "github.com/noPerfection/protocol/handler"
 	"github.com/noPerfection/protocol/handler/npac"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
@@ -26,6 +27,7 @@ type Proxy struct {
 	mushroomURL                    mushroom.TopologyURL
 	blocker                        *sync.WaitGroup
 	manager                        *manager.ProxyManager // manage this proxy from other parts
+	managerRoutes                  map[string]protocolHandler.HandleFunc
 	aiClient                       *AiClient
 	ipcStarted                     map[string]struct{}
 	pendingHandshakeInterval       time.Duration
@@ -77,6 +79,21 @@ func NewProxy(name string) (*Proxy, error) {
 	}
 
 	return &proxy, nil
+}
+
+// ManagerRoute registers a command on this proxy's manager handler before Start.
+func (proxy *Proxy) ManagerRoute(command string, handleFunc protocolHandler.HandleFunc) error {
+	if proxy.manager != nil && proxy.manager.Running() {
+		return fmt.Errorf("service manager is already running, can't register a manager route")
+	}
+	if handleFunc == nil {
+		return fmt.Errorf("manager handle function is required when command is '%s'", command)
+	}
+	if proxy.managerRoutes == nil {
+		proxy.managerRoutes = make(map[string]protocolHandler.HandleFunc)
+	}
+	proxy.managerRoutes[command] = handleFunc
+	return nil
 }
 
 // EnableLogger toggles the optional proxy logger.
@@ -209,6 +226,14 @@ func (proxy *Proxy) ensureServiceManager() error {
 		proxy.manager.SetEndpoint(managerEndpoint)
 		proxy.manager.SetHandshakeInterval(proxy.pendingHandshakeInterval)
 		proxy.manager.SetHandshakeRequestTimeout(proxy.pendingHandshakeRequestTimeout)
+		for command, handleFunc := range proxy.managerRoutes {
+			if proxy.manager.IsRouteExist(command) {
+				continue
+			}
+			if err := proxy.manager.Route(command, handleFunc); err != nil {
+				return fmt.Errorf(`manager.Route("%s"): %w`, command, err)
+			}
+		}
 		return nil
 	}
 
@@ -232,6 +257,15 @@ func (proxy *Proxy) ensureServiceManager() error {
 	}
 
 	proxy.manager.RequireWhitelist()
+
+	for command, handleFunc := range proxy.managerRoutes {
+		if proxy.manager.IsRouteExist(command) {
+			continue
+		}
+		if err := proxy.manager.Route(command, handleFunc); err != nil {
+			return fmt.Errorf(`manager.Route("%s"): %w`, command, err)
+		}
+	}
 
 	return nil
 }

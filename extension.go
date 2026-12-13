@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/noPerfection/log"
+	protocolHandler "github.com/noPerfection/protocol/handler"
 	"github.com/noPerfection/protocol/handler/npac"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
@@ -26,6 +27,7 @@ type Extension struct {
 	mushroomURL                    mushroom.TopologyURL
 	blocker                        *sync.WaitGroup
 	manager                        *manager.Manager // manage this service from other parts
+	managerRoutes                  map[string]protocolHandler.HandleFunc
 	logger                         *log.Logger
 	ipcStarted                     map[string]struct{}
 	pendingHandshakeInterval       time.Duration
@@ -145,6 +147,21 @@ func NewExt(params ...any) (*Extension, error) {
 	}
 
 	return ext, nil
+}
+
+// ManagerRoute registers a command on this extension's manager handler before Start.
+func (ext *Extension) ManagerRoute(command string, handleFunc protocolHandler.HandleFunc) error {
+	if ext.manager != nil && ext.manager.Running() {
+		return fmt.Errorf("service manager is already running, can't register a manager route")
+	}
+	if handleFunc == nil {
+		return fmt.Errorf("manager handle function is required when command is '%s'", command)
+	}
+	if ext.managerRoutes == nil {
+		ext.managerRoutes = make(map[string]protocolHandler.HandleFunc)
+	}
+	ext.managerRoutes[command] = handleFunc
+	return nil
 }
 
 // EnableLogger toggles the optional service logger.
@@ -286,6 +303,15 @@ func (ext *Extension) ensureServiceManager() error {
 	}
 
 	ext.manager.RequireWhitelist()
+
+	for command, handleFunc := range ext.managerRoutes {
+		if ext.manager.IsRouteExist(command) {
+			continue
+		}
+		if err := ext.manager.Route(command, handleFunc); err != nil {
+			return fmt.Errorf(`manager.Route("%s"): %w`, command, err)
+		}
+	}
 
 	return nil
 }

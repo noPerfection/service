@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/noPerfection/log"
+	protocolHandler "github.com/noPerfection/protocol/handler"
 	"github.com/noPerfection/protocol/handler/npac"
 	"github.com/noPerfection/protocol/message"
 	"github.com/noPerfection/service/handlers"
@@ -36,6 +37,7 @@ type Independent struct {
 	mushroomURL                    mushroom.TopologyURL
 	blocker                        *sync.WaitGroup
 	manager                        *manager.Manager // manage this service from other parts
+	managerRoutes                  map[string]protocolHandler.HandleFunc
 	logger                         *log.Logger
 	aiClient                       *AiClient
 	ipcStarted                     map[string]struct{}
@@ -154,6 +156,21 @@ func New(params ...any) (*Independent, error) {
 	}
 
 	return independent, nil
+}
+
+// ManagerRoute registers a command on this service's manager handler before Start.
+func (independent *Independent) ManagerRoute(command string, handleFunc protocolHandler.HandleFunc) error {
+	if independent.manager != nil && independent.manager.Running() {
+		return fmt.Errorf("service manager is already running, can't register a manager route")
+	}
+	if handleFunc == nil {
+		return fmt.Errorf("manager handle function is required when command is '%s'", command)
+	}
+	if independent.managerRoutes == nil {
+		independent.managerRoutes = make(map[string]protocolHandler.HandleFunc)
+	}
+	independent.managerRoutes[command] = handleFunc
+	return nil
 }
 
 // EnableLogger toggles the optional service logger.
@@ -301,6 +318,15 @@ func (independent *Independent) ensureServiceManager() error {
 	}
 
 	independent.manager.RequireWhitelist()
+
+	for command, handleFunc := range independent.managerRoutes {
+		if independent.manager.IsRouteExist(command) {
+			continue
+		}
+		if err := independent.manager.Route(command, handleFunc); err != nil {
+			return fmt.Errorf(`manager.Route("%s"): %w`, command, err)
+		}
+	}
 
 	return nil
 }
